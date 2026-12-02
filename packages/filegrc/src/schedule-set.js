@@ -86,12 +86,12 @@ export function scheduleSetWithoutExcludedWithdrawals(loaded, historical, review
   return changed ? { ...loaded, resources } : loaded;
 }
 
-export function scheduleReviewerConflicts(loaded, program) {
+export function scheduleSetOwnerIds(loaded, program) {
   const byId = resourceIndex(loaded.resources).byId;
   const controls = resourceIndex(loaded.resources).matchingIds("control", program?.controlIds || []);
-  // Review the whole schedule population, including proposals. Queue Team
-  // membership identifies notification recipients, not individual operators.
-  // Control ownership and named schedule assignments still establish conflicts.
+  // People who own the selected Controls or are personally assigned a schedule.
+  // Reported for context only; owning work does not bar a schedule-set reviewer.
+  // Queue Team membership identifies notification recipients, not operators.
   return [...new Set([
     ...controls.flatMap((record) => [...currentPartyPeople(record.ownerIds || [], byId)]),
     ...scheduleSetRecords(loaded, program).flatMap((record) => [...queueOwnerPeople(record.ownerIds || [], byId)])
@@ -100,7 +100,7 @@ export function scheduleReviewerConflicts(loaded, program) {
 
 export function scheduleSetIssues(loaded, program, review, options = {}) {
   if (!modelSupports(loaded.model, "schedule-set-review")) return [];
-  if (!review) return [{ code: "schedule-set-approval-required", resourceId: program?.id, message: "Review and independently approve the complete Program schedule set before activation." }];
+  if (!review) return [{ code: "schedule-set-approval-required", resourceId: program?.id, message: "Review and approve the complete Program schedule set before activation." }];
   const obligations = scheduleSetRecords(loaded, program);
   const byId = resourceIndex(loaded.resources).byId;
   const rawDecisions = review?.scheduleDecisions;
@@ -123,7 +123,7 @@ export function scheduleSetIssues(loaded, program, review, options = {}) {
       if (obligation.status !== "active" || (obligation.scheduleMode === "rule"
         && (!rule || rule.obligationId !== obligation.id || !["active", "retired"].includes(rule.status) || decision.ruleId !== obligation.activeRuleId || !reviewedRuleChainContains(obligation, decision.ruleId, rule.id, byId) || !rule.approvedByIds?.length || !rule.approvedOn))) {
         add(obligation.id, decision.ruleId !== obligation.activeRuleId && obligation.scheduleMode === "rule"
-          ? `${obligation.title}: the schedule review must name the currently adopted rule. Independently review the current Program schedule set.`
+          ? `${obligation.title}: the schedule review must name the currently adopted rule. Review the current Program schedule set again.`
           : options.at
             ? `${obligation.title} needs its adopted, approved rule effective at cutover.`
             : `${obligation.title} needs its currently adopted, approved rule. Review the current Program schedule set.`);

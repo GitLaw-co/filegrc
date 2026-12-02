@@ -2171,6 +2171,7 @@ function buildProgramPathResult(model, readiness, auditReadiness) {
 function printPreparationChecks(checks) {
   for (const check of checks || []) {
     console.log(`  ${check.status.toUpperCase()}: ${check.title}`);
+    if (check.deferral) console.log(`    ${check.deferral.reason}`);
     console.log(`    ${check.work}`);
     for (const instruction of check.instructions || []) console.log(`    ${instruction}`);
     console.log(`    Complete when: ${check.acceptance}`);
@@ -2316,7 +2317,7 @@ function summarizePathAction(action) {
     title: action.title,
     message: action.message,
     ...(action.nextSteps?.length ? { nextSteps: action.nextSteps } : {}),
-    ...(action.preparationChecks ? { preparationPhase: action.preparationPhase, nextCheck: action.preparationChecks.find(({ complete }) => !complete) || null } : {}),
+    ...(action.preparationChecks ? { preparationPhase: action.preparationPhase, nextCheck: action.preparationChecks.find(({ blocking }) => blocking) || action.preparationChecks.find(({ complete }) => !complete) || null } : {}),
     ...(action.resourceType ? { resourceType: action.resourceType } : {}),
     ...(action.resourceId ? { resourceId: action.resourceId } : {})
   };

@@ -1,7 +1,7 @@
 import { calculationMemo } from "./calculation-cache.js";
 import { collectionRevision, collectionRevisionMatches } from "./collection-revision.js";
 import { reviewHistoricalWorkspace, reviewHistoryContext } from "./historical-workspace.js";
-import { scheduleSetRecords, scheduleSetIssues, scheduleReviewerConflicts } from "./schedule-set.js";
+import { scheduleSetRecords, scheduleSetIssues } from "./schedule-set.js";
 import { resolveProgram } from "./program.js";
 import { resourceIndex } from "./resource-index.js";
 import { personWasActiveOn } from "./soc2.js";
@@ -18,11 +18,9 @@ export function scheduleReviewPacket(loaded, program, review, reviewRevision, as
       before = reviewHistoricalWorkspace(reviewHistoryContext(loaded.root, loaded), review.scopeRevision);
       try { if (before) priorProgram = resolveProgram(before, program.id); } catch { before = null; }
     }
-    const conflicts = before && priorProgram ? scheduleReviewerConflicts(before, priorProgram) : [];
     const priorPopulation = before && priorProgram ? scheduleSetRecords(before, priorProgram).map(({ id }) => id).sort() : [];
     const trusted = Boolean(before && priorProgram && review?.status === "active" && review.decision === "complete"
-      && review.reviewedByIds?.length && review.reviewedByIds.every((id) => !conflicts.includes(id)
-        && personWasActiveOn(before.resources.find((record) => record.id === id), review.reviewedOn))
+      && review.reviewedByIds?.length && review.reviewedByIds.every((id) => personWasActiveOn(before.resources.find((record) => record.id === id), review.reviewedOn))
       && JSON.stringify(priorPopulation) === JSON.stringify([...(review.populationResourceIds || [])].sort())
       && !scheduleSetIssues(before, priorProgram, review).length
       && collectionRevisionMatches(before, "obligation", review.collectionRevision, { programId: program.id, historicalCommit: review.scopeRevision }));

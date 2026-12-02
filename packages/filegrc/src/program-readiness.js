@@ -214,14 +214,23 @@ async function assessProgramReadinessUncached(input, options = {}) {
     const phase = preparation.active ? "current-remediation" : "pre-activation";
     const makeGroup = (id, title, checks, type) => {
       const remaining = checks.filter(({ complete }) => !complete);
-      return item(id, remaining.length ? "action" : "complete", title,
-        remaining.length ? `${remaining.length} concrete ${remaining.length === 1 ? "check remains" : "checks remain"}. ${preparation.active ? "Keep operating with the recorded activation dates. Perform missing work now; existing historical oversight remains recorded." : "Finish these checks before activation and before recommending observation start."}`
+      const blocking = remaining.filter((check) => check.blocking !== false);
+      const knownGaps = remaining.filter(({ deferral }) => deferral?.kind === "known-gap").length;
+      const afterActivation = remaining.filter(({ deferral }) => deferral?.kind === "after-activation").length;
+      const deferredMessage = [
+        knownGaps ? `${knownGaps} ${knownGaps === 1 ? "check is a known gap" : "checks are known gaps"} tracked by open Action Items` : "",
+        afterActivation ? `${afterActivation} ${afterActivation === 1 ? "check waits" : "checks wait"} for content activation` : ""
+      ].filter(Boolean).join("; ");
+      return item(id, blocking.length ? "action" : remaining.length ? "later" : "complete", title,
+        blocking.length ? `${blocking.length} concrete ${blocking.length === 1 ? "check remains" : "checks remain"}. ${preparation.active ? "Keep operating with the recorded activation dates. Perform missing work now; existing historical oversight remains recorded." : "Finish each check before activation, or record it as a known gap: an open Action Item with an assignee and a due date that lists the check ID in knownGapCheckIds."}${deferredMessage ? ` ${deferredMessage}.` : ""}`
+          : remaining.length ? `${deferredMessage}. These do not block the Control collection review or activation.`
           : "The current records satisfy these preparation checks; no new approval or fictional operating event is created.",
         type === "program" ? program : { type }, {
           programId: program.id, preparationPhase: phase, preparationChecks: checks,
-          nextSteps: remaining.flatMap(({ work, instructions = [], approval }) => [work, ...instructions, ...(approval ? [approval] : [])]),
-          commands: unique(remaining.flatMap(({ commands }) => commands)),
-          destination: remaining[0]?.destination || { kind: "record", resourceType: "program", resourceId: program.id }
+          ...(!blocking.length && remaining.length ? { preparationDeferred: true } : {}),
+          nextSteps: (blocking.length ? blocking : remaining).flatMap(({ work, instructions = [], approval }) => [work, ...instructions, ...(approval ? [approval] : [])]),
+          commands: unique((blocking.length ? blocking : remaining).flatMap(({ commands }) => commands)),
+          destination: (blocking[0] || remaining[0])?.destination || { kind: "record", resourceType: "program", resourceId: program.id }
         });
     };
     controlStage.items.push(makeGroup("prepare-baseline-evidence", "Prepare baseline and evidence collection", preparation.baseline, "source-coverage"),
@@ -423,7 +432,7 @@ async function assessProgramReadinessUncached(input, options = {}) {
       cutoverComplete: controlStage.counts.action === 0
     }),
     controlReviewReady: oversightEligible || Boolean(existingOperatingReview),
-    ...(preparation ? { preparationReady: preparation.baseline.every(({ complete }) => complete) && preparation.ownership.complete, preparationPhase: preparation.active ? "current-remediation" : "pre-activation" } : {}),
+    ...(preparation ? { preparationReady: preparation.baseline.every(({ blocking }) => !blocking) && preparation.ownership.ready, preparationPhase: preparation.active ? "current-remediation" : "pre-activation" } : {}),
     controlReviewPrerequisiteIds,
     documentActivations: governedContent.documentActivations,
     trainingActivations: governedContent.trainingActivations,
@@ -448,7 +457,7 @@ async function assessProgramReadinessUncached(input, options = {}) {
 }
 
 export function controlOversightEligible(items) {
-  return items.length > 0 && items.every(({ status }) => status === "complete");
+  return items.length > 0 && items.every(({ status, preparationDeferred }) => status === "complete" || preparationDeferred === true);
 }
 
 export async function assessEvidenceMap(input, options = {}) {
@@ -2284,7 +2293,7 @@ function controlCheckLabel(name) {
     procedureEffective: "procedure effective date",
     policyMapping: "policy mapping",
     criteriaMapping: "criteria mapping",
-    scheduleSetReviewed: "complete independently approved Obligation schedule set",
+    scheduleSetReviewed: "complete approved Obligation schedule set",
     workQueue: "enabled Obligation rules (work starts after cutover)"
   })[name] || name;
 }

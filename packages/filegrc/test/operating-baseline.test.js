@@ -149,6 +149,25 @@ test("selected Controls choose baseline work, and current workforce needs curren
   assert.equal((await baseline("workforce-acknowledgements")).complete, false);
 });
 
+test("workforce gaps on content not yet active wait for its activation instead of blocking it", async (context) => {
+  const { get, baseline, controls } = await fixture(context, "HR-02");
+  const training = get("training");
+  training.controlIds = [controls[0].id];
+  get("attestation").subjectResourceIds = [];
+  let result = await baseline("workforce-training");
+  assert.equal(training.status, "active");
+  assert.equal(result.complete, false);
+  assert.equal(result.blocking, true, "a gap on active content still blocks");
+  training.status = "approved";
+  for (const field of ["effectiveOn", "activationBasis", "activatedOn", "activatedByIds", "activatedContentRevisions"]) delete training[field];
+  result = await baseline("workforce-training");
+  assert.equal(result.complete, false);
+  assert.equal(result.blocking, false);
+  assert.equal(result.status, "later");
+  assert.equal(result.deferral.kind, "after-activation");
+  assert.ok(result.missingMembers.length > 0, "owed completions stay listed for the people who owe them");
+});
+
 test("provider baseline requires actual reconciled exports and decisions, including service accounts and zero populations", async (context) => {
   const { loaded, get, baseline } = await fixture(context, "IAM-01");
   const review = get("access-review"), grant = get("access-grant"), proof = get("evidence");

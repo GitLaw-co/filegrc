@@ -2342,14 +2342,14 @@ function renderOperatingPreparation() {
   return items.filter(({ preparationChecks }) => preparationChecks).map((item) => {
     const checks = item.preparationChecks || [];
     const remaining = checks.filter(({ complete }) => !complete);
-    const rows = checks.map((check) => '<article class="preparation-check"><div><span class="badge ' + (check.complete ? 'good' : 'warn') + '">' + (check.complete ? 'Complete' : 'Ready to work') + '</span><h4>' + esc(check.title) + '</h4></div><p>' + esc(check.complete ? 'Existing records satisfy this check; no new work is required.' : check.work) + '</p>' +
+    const rows = checks.map((check) => '<article class="preparation-check"><div><span class="badge ' + (check.complete ? 'good' : 'warn') + '">' + (check.complete ? 'Complete' : check.deferral?.kind === 'known-gap' ? 'Known gap' : check.deferral ? 'After activation' : 'Ready to work') + '</span><h4>' + esc(check.title) + '</h4></div>' + (check.deferral ? '<p>' + esc(check.deferral.reason) + '</p>' : '') + '<p>' + esc(check.complete ? 'Existing records satisfy this check; no new work is required.' : check.work) + '</p>' +
       ((check.instructions || []).length ? '<ul>' + check.instructions.map((instruction) => '<li>' + esc(instruction) + '</li>').join('') + '</ul>' : '') +
       '<p>Complete when: ' + esc(check.acceptance) + '</p>' + (check.approval ? '<p>' + esc(check.approval) + '</p>' : '') +
       (check.missingFacts?.length ? '<p>Missing facts: ' + esc(check.missingFacts.join(', ')) + '</p>' : '') +
       (check.acceptedRecordIds?.length ? '<p>Accepted records: ' + check.acceptedRecordIds.map((id) => formatReference(id)).join(' ') + '</p>' : '') + (check.candidateIds?.length ? '<p>Inspect existing records: ' + check.candidateIds.map((id) => formatReference(id)).join(' ') + '</p>' : '') +
       '<a class="button" href="' + esc(workflowItemHref({ ...check, subject: { type: check.resourceType, ...(check.resourceId ? { id: check.resourceId } : {}) }, state: check.status }) || '#/resources/' + check.resourceType) + '">' + (check.resourceId ? 'Open ' + esc(properCase(check.resourceType)) : 'Inspect ' + esc(properCase(check.resourceType))) + '</a>' +
       '<details><summary>CLI and agent commands</summary><pre>' + esc((check.commands || []).join('\n')) + '</pre></details></article>').join('');
-    return '<section class="panel operating-preparation"><span class="badge ' + (item.status === 'complete' ? 'good' : 'warn') + '">' + (item.status === 'complete' ? 'Complete' : 'Needs work') + '</span><h3>' + esc(item.title) + '</h3><p>' + esc(item.message) + '</p>' +
+    return '<section class="panel operating-preparation"><span class="badge ' + (item.status === 'complete' ? 'good' : 'warn') + '">' + (item.status === 'complete' ? 'Complete' : item.preparationDeferred ? 'Not blocking' : 'Needs work') + '</span><h3>' + esc(item.title) + '</h3><p>' + esc(item.message) + '</p>' +
       (item.preparationPhase === 'current-remediation' ? '<p>Repair current gaps with actual dates. Keep running adopted work; existing activation and historical reviews stay recorded.</p>' : '') +
       '<details><summary>Review ' + remaining.length + ' remaining concrete checks</summary>' + rows + '</details></section>';
   }).join('');
@@ -2561,7 +2561,7 @@ function openCollectionReviewDialog(type) {
   dialog.className = "commit-dialog event-dialog collection-review-dialog";
   dialog.setAttribute("aria-labelledby", "collection-review-dialog-title");
   const reviewerHelp = eligibleReviewerIds && !people.length
-    ? '<p class="policy-activation-warning">No eligible reviewer is configured. Add an active Person who does not own ' + (scheduleReview ? 'the governing document or any included schedule row.' : 'these Controls or their enabled Obligations.') + '</p>'
+    ? '<p class="policy-activation-warning">No eligible reviewer is configured. Add an active Person' + (scheduleReview ? ' who does not own the governing document or any included schedule row.' : '.') + '</p>'
     : "";
   const dialogKicker = scheduleReview || obligationReview ? "Schedule approval" : "Scope confirmation";
   const dialogTitle = obligationReview ? "Review and approve Obligation schedule set" : scheduleReview ? "Review and approve Data Retention Schedule" : "Confirm " + configuration.title.toLowerCase();

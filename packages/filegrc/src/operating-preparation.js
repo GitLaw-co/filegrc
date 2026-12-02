@@ -214,8 +214,39 @@ async function assessOperatingPreparationUncached(loaded, program, selectedContr
         commands: [...mutationCommands("program", program, program.title, program), "npx filegrc obligations --json", "npx filegrc reconcile --preview --json", ...mutationCommands("evidence", null, `${program.title} operating handoff rehearsal`, program)],
         approval: "No separate handoff approval is introduced. Use existing Evidence verification, normal Control oversight and existing independent Document content approvals." }, program)
   ];
-  return { baseline, ownership: { ...owner, preparationChecks: ownershipChecks, complete: ownershipChecks.every(({ complete }) => complete),
+  const deferredBaseline = deferPreparationChecks(loaded, baseline, asOf);
+  const deferredOwnership = deferPreparationChecks(loaded, ownershipChecks, asOf);
+  return { baseline: deferredBaseline, ownership: { ...owner, preparationChecks: deferredOwnership, complete: deferredOwnership.every(({ complete }) => complete),
+    ready: deferredOwnership.every(({ blocking }) => !blocking),
     eventObligationIds: events.map(({ id }) => id) }, active: controls.some((control) => control.policyIds?.some((id) => byId.get(id)?.status === "active")) };
+}
+
+const OPEN_ACTION_ITEM_STATUSES = new Set(["open", "in-progress", "blocked"]);
+
+function actionItemDueOn(record) {
+  const window = record.completionWindow || {};
+  return window.dueOn || (typeof window.dueAt === "string" ? window.dueAt.slice(0, 10) : null);
+}
+
+// A preparation check blocks the Control collection review and activation
+// unless it is complete, waits for that activation, or is a known gap: an open
+// Action Item with a current assignee and a due date names the check in
+// knownGapCheckIds. The Action Item keeps the work visible in the Work Queue.
+export function deferPreparationChecks(loaded, checks, asOf) {
+  const byId = new Map(loaded.resources.map((record) => [record.id, record]));
+  const gaps = loaded.resources.filter((record) => record.type === "action-item"
+    && OPEN_ACTION_ITEM_STATUSES.has(record.status) && Array.isArray(record.knownGapCheckIds) && record.knownGapCheckIds.length
+    && currentPartyPeople(record.assigneeIds || [], byId).size > 0 && actionItemDueOn(record));
+  return checks.map((check) => {
+    if (check.complete) return { ...check, blocking: false };
+    if (check.deferral) return { ...check, status: "later", blocking: false };
+    const items = gaps.filter(({ knownGapCheckIds }) => knownGapCheckIds.includes(check.id));
+    if (!items.length) return { ...check, blocking: true };
+    const dueOn = items.map(actionItemDueOn).sort()[0];
+    return { ...check, status: "later", blocking: false, deferral: { kind: "known-gap", actionItemIds: items.map(({ id }) => id),
+      assigneeIds: unique(items.flatMap(({ assigneeIds = [] }) => assigneeIds)), dueOn, overdue: dueOn < asOf,
+      reason: `Tracked as a known gap by ${items.map(({ id }) => id).join(", ")}, due ${dueOn}. It does not block the Control collection review or activation.` } };
+  });
 }
 
 function schedulePreparationPurpose(model, activityType, declaredPurpose) {
@@ -272,7 +303,7 @@ function firstOperatingTasksUncached(loaded, program, options) {
 
 export function activationPrerequisiteMessage(readiness) {
   if (readiness?.preparationReady === false) {
-    const groups = readiness.stages.find(({ id }) => id === "controls")?.items.filter(({ preparationChecks, status }) => preparationChecks && status !== "complete") || [];
+    const groups = readiness.stages.find(({ id }) => id === "controls")?.items.filter(({ preparationChecks, status }) => preparationChecks && status === "action") || [];
     return `Finish the current operating preparation before the next activation: ${groups.map(({ title }) => title).join("; ")}. Keep existing activation dates and historical Control oversight. Run npx filegrc program-readiness --json for the specific missing facts, records and commands.`;
   }
   return "Complete the current Control collection review before Program Content Activation.";
