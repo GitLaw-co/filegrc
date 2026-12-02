@@ -438,6 +438,9 @@ export function createActionRegister(input, options = {}) {
   let remoteRepository;
   const blobCache = new Map();
   let lastFetchAt = 0;
+  let lastFetchOkAt = 0;
+  let lastFetchFailed = false;
+  let lastRemote = null;
   let writes = Promise.resolve();
   let queued = 0;
   let refreshing = null;
@@ -484,6 +487,9 @@ export function createActionRegister(input, options = {}) {
       });
     }
     lastFetchAt = Date.now();
+    lastFetchOkAt = lastFetchAt;
+    lastFetchFailed = false;
+    lastRemote = remote;
   }
 
   const registerRef = (remote) => `refs/remotes/${remote}/${registerBranch}`;
@@ -602,9 +608,28 @@ export function createActionRegister(input, options = {}) {
     if (!refreshing && Date.now() - lastFetchAt < refreshMs) return true;
     if (!refreshing) {
       lastFetchAt = Date.now();
-      refreshing = exclusive(() => fetchBranch(remote, trackingRef)).finally(() => { refreshing = null; });
+      refreshing = exclusive(() => fetchBranch(remote, trackingRef))
+        .catch((error) => { lastFetchFailed = true; throw error; })
+        .finally(() => { refreshing = null; });
     }
     return refreshing.then(() => true, () => false);
+  }
+
+  // The register branch as last fetched, for the site status line. Null when the
+  // register is part of the workspace. Never fetches.
+  async function status() {
+    if (!registerBranch) return null;
+    const output = lastRemote
+      ? await runGitCommand(root, ["log", "-1", "--format=%H%n%cI", registerRef(lastRemote), "--"], { operation: "read the action register version" }).catch(() => "")
+      : "";
+    const [commit, committedAt] = COMMIT_SHA.test(output.split("\n")[0]) ? output.split("\n") : [];
+    return {
+      branch: registerBranch,
+      commit: commit ?? null,
+      committedAt: committedAt ?? null,
+      checkedAt: lastFetchOkAt ? new Date(lastFetchOkAt).toISOString() : null,
+      failed: lastFetchFailed
+    };
   }
 
   // The register with pending decisions applied; a failed fetch keeps the last known decisions.
@@ -855,7 +880,7 @@ export function createActionRegister(input, options = {}) {
     }
   }
 
-  return { branch, registerBranch, view, exists, decide, suggest, saveRecord, savedRecords };
+  return { branch, registerBranch, view, exists, status, decide, suggest, saveRecord, savedRecords };
 }
 
 // The Person's name when Git accepts it as an author name, else their email.

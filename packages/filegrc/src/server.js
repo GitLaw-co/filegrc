@@ -93,6 +93,7 @@ import {
 } from "./workflow.js";
 import { scaffoldNonmaterialAmendment, saveNonmaterialAmendment } from "./nonmaterial-amendments.js";
 import { loadWorkspace } from "./workspace.js";
+import { buildCommitFromEnv, createSiteStatus } from "./site-status.js";
 import { THEMED_APP_SCRIPT, THEMED_APP_STYLES } from "./theme.js";
 import { APP_SCRIPT, APP_STYLES, renderAcknowledgementsPage, renderActionsPage, renderAuditorLinksPage, renderHelpIndexPage, renderHelpMissingPage, renderHelpPage, renderIndex } from "./web.js";
 import { assertWorkspaceEngineVersion } from "./runtime-version.js";
@@ -110,6 +111,7 @@ const AUDITOR_LINKS_PATH = "/auditor-links";
 const ACTIONS_PATH = "/actions";
 const SUGGESTIONS_PATH = "/api/suggestions";
 const ACTION_SUMMARY_PATH = "/api/actions/summary";
+const SITE_STATUS_PATH = "/api/site-status";
 const SUGGESTION_GUIDE_FILE = "suggest-a-change.md";
 // Shown in the "Suggest a change" dialog unless the workspace has faq/suggest-a-change.md.
 const DEFAULT_SUGGESTION_GUIDE = [
@@ -133,6 +135,7 @@ export function createFilegrcServer(input = process.cwd(), options = {}) {
   const helpRoot = join(resolveWorkspaceRoot(input), "faq");
   const auditorView = createAuditorView(input, { secret: options.auditorSecret, now: options.now });
   const actionRegister = createActionRegister(input, { decisionsBranch: options.actionDecisionsBranch, registerBranch: options.actionRegisterBranch, refreshMs: options.actionRefreshMs, pullRequestRepository: options.actionPullRequestRepository });
+  const siteStatus = createSiteStatus(input, { actionRegister, buildCommit: options.buildCommit, hosted: Boolean(hostedAuth), startupSyncedAt: hostedAuth ? options.startupSyncedAt : null, now: options.now });
   // Locally, auditor links open on their own read-only listener, started with the
   // first link, so auditors never reach this editing server's routes. In hosted
   // mode the main server answers /auditor/ itself, behind the public URL.
@@ -237,6 +240,7 @@ export function createFilegrcServer(input = process.cwd(), options = {}) {
           return json(response, status, { error: publicErrorMessage(error, status) });
         }
       }
+      if (request.method === "GET" && url.pathname === SITE_STATUS_PATH) return json(response, 200, await siteStatus.read());
       if (request.method === "GET" && url.pathname === ACTION_SUMMARY_PATH) {
         const view = await actionRegister.view();
         const summary = view.exists ? summarizeActions(view.actions, { viewerPersonId: actionPersonId || null, limit: 8, today: new Date((options.now ?? Date.now)()).toISOString().slice(0, 10) }) : null;
@@ -1348,6 +1352,10 @@ export async function serveWorkspace(input = process.cwd(), options = {}) {
     actionDecisionsBranch: options.actionDecisionsBranch ?? actionDecisionsBranchFromEnv(options.env ?? process.env),
     actionRegisterBranch: options.actionRegisterBranch ?? actionRegisterBranchFromEnv(options.env ?? process.env),
     actionPullRequestRepository: options.actionPullRequestRepository,
+    actionRefreshMs: options.actionRefreshMs,
+    buildCommit: options.buildCommit ?? buildCommitFromEnv(options.env ?? process.env),
+    // A startup sync that ran and left the checkout at the remote's commit.
+    startupSyncedAt: ["current", "updated"].includes(startupSynchronization.status) ? Date.now() : null,
     allowNonAuthoritativeWrites: options.allowNonAuthoritativeWrites === true,
     backgroundPushDelayMs: options.backgroundPushDelayMs,
     stateSectionDeadlineMs: options.stateSectionDeadlineMs,
