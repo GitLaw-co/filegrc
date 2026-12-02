@@ -13,7 +13,7 @@ import { retentionApplicationIssues } from "./retention-applications.js";
 import { nonmaterialAmendmentIssues } from "./nonmaterial-amendments.js";
 import { completionMatchesMember, assessCompletionForObligation, obligationScheduleRecurrence, calendarWindow, membershipIsFinal } from "./obligations.js";
 import { reportingCutoverIssues, scheduleCutoverIssues, historicalContentCutover } from "./activation-readiness.js";
-import { scheduleSetIssues, scheduleReviewerConflicts } from "./schedule-set.js";
+import { scheduleSetIssues } from "./schedule-set.js";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
@@ -22,8 +22,7 @@ import { getResourceDefinition, modelSupports } from "../model/index.js";
 import { collectionRecordProposals, retentionScheduleReviewScope, scopedCollectionRecords, selectScopedCollectionRecords } from "./collection-scope.js";
 import {
   collectionRevision,
-  collectionReviewDecisionMatches,
-  reviewedControlConflictIds
+  collectionReviewDecisionMatches
 } from "./collection-revision.js";
 import { isSafeGitName } from "./git-name.js";
 import { getDataRecordHistoryIndex, getFileAtRevision, getFileBufferAtRevision, getFileObjectIdAtRevision, getFilePathAtRevision, getGitSummary, getWorkingFileObjectId, hasGitRevision, isDataHistoryAncestor } from "./git.js";
@@ -1502,8 +1501,6 @@ function validateCollectionReview(record, loaded, byId, path, diagnostics) {
   );
   if (current && record.resourceType === "obligation") {
     for (const issue of scheduleSetIssues(loaded, program, record)) diagnostics.push(error(issue.code, path, issue.message));
-    const conflicts = scheduleReviewerConflicts(loaded, program);
-    if ((record.reviewedByIds || []).some((id) => conflicts.includes(id))) diagnostics.push(error("conflicted-schedule-set-reviewer", path, "Schedule-set approval requires an independent reviewer."));
   }
   const originalPopulationCurrent = current && revisionsMatch("collection", record.collectionRevision, currentRevision);
   if (current && workspaceWideRetentionReview && !sameStringIds(record.scopeResourceIds, retentionScope.programIds)) {
@@ -1519,17 +1516,6 @@ function validateCollectionReview(record, loaded, byId, path, diagnostics) {
       path,
       `Complete every ${configuration.title.toLowerCase()} record proposal before the collection review. Remaining: ${incompleteProposals.map(({ title }) => title).join(", ")}.`
     ));
-  }
-  if (current && record.resourceType === "control") {
-    const conflictIds = new Set(reviewedControlConflictIds(loaded, record));
-    const conflictedReviewers = (record.reviewedByIds || []).filter((id) => conflictIds.has(id));
-    if (conflictedReviewers.length) {
-      diagnostics.push(error(
-        "conflicted-control-collection-reviewer",
-        path,
-        `A Control collection reviewer cannot own an included Control or its enabled Obligation: ${conflictedReviewers.join(", ")}.`
-      ));
-    }
   }
   if (current && record.resourceType === "retention-schedule-item" && modelSupports(model, "retention-schedule-approval")) {
     const rows = scopedCollectionRecords(loaded, record.resourceType, program);

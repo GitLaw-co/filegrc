@@ -28,6 +28,6 @@ Fill each `scheduleDecisions` entry with a rationale and one disposition:
 - `retired`: the schedule is a retired duplicate with its recorded lifecycle reason.
 - `inapplicable`: explain why the proposed or retired schedule does not apply to this Program.
 
-The review needs an independent active Person, today's workspace-local date, and the exact displayed `expectedCollectionRevision`. It covers active rules as well as proposals. A changed schedule, rule, governing requirement, or selected scope requires another review before activation. Content activation itself does not reopen the schedule review.
+The review needs an active Person as reviewer, today's workspace-local date, and the exact displayed `expectedCollectionRevision`. The reviewer may own a selected Control or schedule. It covers active rules as well as proposals. A changed schedule, rule, governing requirement, or selected scope requires another review before activation. Content activation itself does not reopen the schedule review.
 
 Do not activate every starter proposal. Resolve the intended schedules and exclusions, finish Control oversight, then preview `activate-content` with the intended effective date. Reporting channels need a committed independent approval of the exact proposal and must be usable and effective when the governing requirement starts. Approval alone does not establish operational readiness.

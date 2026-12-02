@@ -7,8 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { loadModel } from "../model/index.js";
-import { scheduleSetIssues, scheduleSetRecords, scheduleReviewerConflicts } from "../src/schedule-set.js";
-import { controlReviewerConflictIds } from "../src/collection-revision.js";
+import { scheduleSetIssues, scheduleSetRecords, scheduleSetOwnerIds } from "../src/schedule-set.js";
+import { controlCollectionOwnerIds } from "../src/collection-revision.js";
 import { partiesIndependent } from "../src/parties.js";
 import { collectionRevision } from "../src/collection-revision.js";
 import { applicabilityReviewIsCurrent, applicabilityScopeRevision } from "../src/applicability-scope.js";
@@ -34,7 +34,7 @@ function fixture() {
   return { loaded: { resources: records, model: loadModel("12"), root: null }, program };
 }
 
-test("queue ownership separates independent oversight from operational assignments", () => {
+test("schedule-set owners separate queue membership from operational assignments", () => {
   const owner = { id: "person-owner", type: "person", status: "active" };
   const reviewer = { id: "person-reviewer", type: "person", status: "active" };
   const operator = { id: "person-operator", type: "person", status: "active" };
@@ -44,24 +44,24 @@ test("queue ownership separates independent oversight from operational assignmen
   const obligation = { id: "obligation-review", type: "obligation", status: "active", ownerIds: [team.id], controlIds: [control.id] };
   const program = { id: "program-one", type: "program", controlIds: [control.id] };
   const loaded = { model: loadModel("12"), resources: [owner, reviewer, operator, chair, team, control, obligation] };
-  assert.deepEqual(scheduleReviewerConflicts(loaded, program), [owner.id]);
-  assert.deepEqual(controlReviewerConflictIds(loaded, [control]), [owner.id]);
+  assert.deepEqual(scheduleSetOwnerIds(loaded, program), [owner.id]);
+  assert.deepEqual(controlCollectionOwnerIds(loaded, [control]), [owner.id]);
   // A mixed-role Team can contain an operator without making its chair one.
   obligation.ownerIds.push(operator.id);
-  assert.deepEqual(scheduleReviewerConflicts(loaded, program), [operator.id, owner.id].sort());
+  assert.deepEqual(scheduleSetOwnerIds(loaded, program), [operator.id, owner.id].sort());
   obligation.ownerIds = [team.id, chair.id];
-  assert.deepEqual(scheduleReviewerConflicts(loaded, program), [owner.id, reviewer.id].sort());
+  assert.deepEqual(scheduleSetOwnerIds(loaded, program), [owner.id, reviewer.id].sort());
   obligation.ownerIds = [team.id];
   control.ownerIds.push(reviewer.id);
-  assert.deepEqual(scheduleReviewerConflicts(loaded, program), [owner.id, reviewer.id].sort());
+  assert.deepEqual(scheduleSetOwnerIds(loaded, program), [owner.id, reviewer.id].sort());
   control.ownerIds = [team.id];
-  assert.deepEqual(scheduleReviewerConflicts(loaded, program), [owner.id, reviewer.id, operator.id].sort());
+  assert.deepEqual(scheduleSetOwnerIds(loaded, program), [owner.id, reviewer.id, operator.id].sort());
   assert.equal(partiesIndependent([team.id], [reviewer.id], new Map(loaded.resources.map((r) => [r.id, r]))), false,
     "governed content owned by a Team still cannot be approved by its member");
   control.ownerIds = [owner.id];
   obligation.status = "proposed";
   obligation.ownerIds = [reviewer.id];
-  assert.ok(scheduleReviewerConflicts(loaded, program).includes(reviewer.id), "personal proposal assignments still conflict");
+  assert.ok(scheduleSetOwnerIds(loaded, program).includes(reviewer.id), "personal proposal assignments count as ownership");
 });
 const adopted = { obligationId: "calendar", disposition: "adopted", ruleId: "rule-calendar", rationale: "Required periodic review." };
 const exclusion = { obligationId: "event", disposition: "inapplicable", rationale: "This proposal duplicates the separately reviewed incident checklist." };
@@ -106,7 +106,7 @@ test("selects the historically effective rule across multiple cutovers", () => {
   assert.equal(obligationRule(obligation, byId, { now: "2025-12-31T23:59:59Z" }), null);
 });
 
-test("schedule-set review is exact, independent, and available through the CLI", async (context) => {
+test("schedule-set review is exact, open to any active Person, and available through the CLI", async (context) => {
   const root = await mkdtemp(join(tmpdir(), "filegrc-schedule-review-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   await makeComprehensiveWorkspace(root, "12");
@@ -128,7 +128,10 @@ test("schedule-set review is exact, independent, and available through the CLI",
   const { firstOperatingTasks: omittedOperatingPreview, ...compactScaffold } = scaffold;
   assert.deepEqual(JSON.parse(output.stdout), compactScaffold);
   const payload = { ...scaffold, reviewedByIds: ["person-independent-approver-example"], reviewedOn: currentCalendarDate(loaded.workspace.timezone), rationale: "Reviewed the complete schedule set.", scheduleDecisions: scaffold.scheduleDecisions.map((decision) => ({ ...decision, disposition: "adopted", rationale: "Required for the selected Control." })) };
-  await assert.rejects(planCollectionReview(root, { ...payload, reviewedByIds: ["person-example"] }), /independent/);
+  // A Control and schedule owner may approve the schedule set; the reviewer is recorded.
+  const ownerPlan = await planCollectionReview(root, { ...payload, reviewedByIds: ["person-example"] });
+  assert.deepEqual(ownerPlan.changes.create[0].reviewedByIds, ["person-example"]);
+  await assert.rejects(planCollectionReview(root, { ...payload, reviewedByIds: ["person-missing-example"] }), /active Person/);
   const plan = await planCollectionReview(root, payload);
   assert.deepEqual(plan.changes.create[0].scheduleDecisions, payload.scheduleDecisions);
   const browser = await createAppStateSection(loaded, "program", { programId: program.id });

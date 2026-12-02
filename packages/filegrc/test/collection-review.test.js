@@ -152,14 +152,15 @@ test("models v8 through v10 keep the prior Retention Schedule review contract", 
   }
 });
 
-test("offers Control collection oversight only to people outside Control and Obligation ownership", async (context) => {
+test("offers Control collection oversight to every active Person and reports owners for context", async (context) => {
   const root = await mkdtemp(join(tmpdir(), "filegrc-control-reviewer-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   await makeComprehensiveWorkspace(root, "11");
   const loaded = await loadWorkspace(root);
   const assessment = assessCollectionReview(loaded, "control", { programId: "program-example" });
-  assert.deepEqual(assessment.eligibleReviewerIds, ["person-independent-approver-example"]);
-  assert.deepEqual(assessment.reviewerConflictIds, ["person-example"]);
+  assert.deepEqual(assessment.eligibleReviewerIds.sort(), ["person-example", "person-independent-approver-example"]);
+  assert.deepEqual(assessment.ownerReviewerIds, ["person-example"]);
+  assert.equal(Object.hasOwn(assessment, "reviewerConflictIds"), false);
 });
 
 test("team membership alone does not make Andrew a Control operator", async (context) => {
@@ -186,23 +187,25 @@ test("team membership alone does not make Andrew a Control operator", async (con
 
   const assessment = assessCollectionReview(loaded, "control", { programId: "program-example" });
   assert.ok(assessment.eligibleReviewerIds.includes(reviewer.id));
-  assert.equal(assessment.reviewerConflictIds.includes(reviewer.id), false);
-  assert.ok(assessment.reviewerConflictIds.includes("person-example"));
+  assert.equal(assessment.ownerReviewerIds.includes(reviewer.id), false);
+  assert.ok(assessment.ownerReviewerIds.includes("person-example"));
   const uiState = await createAppStateSection(loaded, "program", { programId: "program-example" });
   assert.ok(uiState.collectionReviews.control.eligibleReviewerIds.includes(reviewer.id));
+  assert.ok(uiState.collectionReviews.control.ownerReviewerIds.includes("person-example"));
 
-  // A team that owns an actual Control still cannot review that Control.
+  // Owning a Control or a named schedule is reported but stays eligible.
   const control = loaded.resources.find(({ id }) => id === "control-example");
   control.ownerIds = [team.id];
-  assert.ok(assessCollectionReview(loaded, "control", { programId: "program-example" })
-    .reviewerConflictIds.includes(reviewer.id));
+  const teamOwned = assessCollectionReview(loaded, "control", { programId: "program-example" });
+  assert.ok(teamOwned.ownerReviewerIds.includes(reviewer.id));
+  assert.ok(teamOwned.eligibleReviewerIds.includes(reviewer.id));
   control.ownerIds = ["person-example"];
   obligation.ownerIds = [reviewer.id];
   assert.ok(assessCollectionReview(loaded, "control", { programId: "program-example" })
-    .reviewerConflictIds.includes(reviewer.id));
+    .ownerReviewerIds.includes(reviewer.id));
   obligation.ownerIds = ["appointment-example"];
   assert.ok(assessCollectionReview(loaded, "control", { programId: "program-example" })
-    .reviewerConflictIds.includes("person-example"));
+    .ownerReviewerIds.includes("person-example"));
 });
 
 test("CLI and validation accept a Control review by a team-owned Obligation overseer", async (context) => {
@@ -284,7 +287,7 @@ test("CLI and validation accept a Control review by a team-owned Obligation over
   const args = [cli, "review-collection", "control", payloadPath, "--root", root, "--json"];
   const preview = JSON.parse((await execute(process.execPath, [...args, "--preview"])).stdout);
   assert.ok(preview.assessment.eligibleReviewerIds.includes(reviewerId));
-  assert.equal(preview.assessment.reviewerConflictIds.includes(reviewerId), false);
+  assert.equal(preview.assessment.ownerReviewerIds.includes(reviewerId), false);
   await execute(process.execPath, [...args, "--yes"]);
   const validation = await validateWorkspace(root);
   assert.equal(validation.ok, true, JSON.stringify(validation.diagnostics, null, 2));
@@ -1469,7 +1472,7 @@ test("keeps historical retention rows outside the current schedule approval popu
   );
 });
 
-test("keeps Control oversight bound to independent reviewers and implementation dependencies", async (context) => {
+test("accepts a Control owner as Control oversight reviewer and binds implementation dependencies", async (context) => {
   const root = await mkdtemp(join(tmpdir(), "filegrc-control-review-binding-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   await makeComprehensiveWorkspace(root, "11");
@@ -1494,10 +1497,9 @@ test("keeps Control oversight bound to independent reviewers and implementation 
   };
   loaded.resources.push(review);
   loaded.entries.push({ record: review, source: JSON.stringify(review) });
-  const conflicted = assessCollectionReview(loaded, "control", { programId: "program-example" });
-  assert.equal(conflicted.complete, false);
-  assert.equal(conflicted.status, "review-required");
-  assert.match(conflicted.message, /reviewer who does not own/);
+  const ownerReviewed = assessCollectionReview(loaded, "control", { programId: "program-example" });
+  assert.equal(ownerReviewed.complete, true, ownerReviewed.message);
+  assert.deepEqual(ownerReviewed.ownerReviewerIds, ["person-example"]);
   await mkdir(join(root, "data", "collection-reviews"), { recursive: true });
   await writeFile(
     join(root, "data", "collection-reviews", `${review.id}.json`),
@@ -1507,7 +1509,7 @@ test("keeps Control oversight bound to independent reviewers and implementation 
   const validation = await validateWorkspace(root);
   assert.equal(validation.diagnostics.some(({ code }) => (
     code === "conflicted-control-collection-reviewer"
-  )), true, JSON.stringify(validation.diagnostics, null, 2));
+  )), false, JSON.stringify(validation.diagnostics, null, 2));
 
   const changedComponent = structuredClone(loaded);
   changedComponent.resources.find(({ id }) => id === "component-example").description = "Changed evidence source";

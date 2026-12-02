@@ -187,6 +187,13 @@ export async function assessProgramBaseline(loaded, program, controls, asOf, mak
         }
       }
       complete = operatingSubjects.length > 0 && population.length > 0 && missing.length === 0 && missingAudiences.length === 0;
+      // People can only be held to content once it is in force. Gaps that
+      // concern approved content still waiting for activation follow that
+      // activation; they cannot be a prerequisite for it.
+      const awaitingActivation = (subjectId) => byId.get(subjectId)?.status !== "active";
+      const afterActivation = !complete && operatingSubjects.length > 0 && population.length > 0
+        && missing.every(({ subjectId }) => awaitingActivation(subjectId))
+        && missingAudiences.every(({ subjectId }) => awaitingActivation(subjectId));
       record = missing.length ? byId.get(missing[0].candidateIds[0]) : byId.get(results[0]);
       title = training ? "Complete current workforce training" : "Collect current workforce policy acknowledgements";
       work = `${training ? "Have each current worker finish the approved security training and its passing criteria" : "Have each current worker read and acknowledge the approved program policies and required Documents"}. Compare the workforce roster with the person-by-subject gaps below, including new hires. Reuse completed Attestations only for the current content revision and applicable worker. Record actual completion dates and retain signed or external completion proof when used. An export rehearsal, pending assignment or old-content acknowledgement does not complete this work.`;
@@ -194,7 +201,8 @@ export async function assessProgramBaseline(loaded, program, controls, asOf, mak
       details = { ...details, instructions: [...missingAudiences.map(({ subjectId }) => `Define the applicable people for ${byId.get(subjectId)?.title || subjectId} in its existing role-training Obligation selector or explicit person scope; do not assign it to unrelated workers.`), ...missing.map(({ personId, subjectId }) => `${byId.get(personId)?.title || personId}: ${training ? "complete training and its passing criteria" : "read and acknowledge"} for ${byId.get(subjectId)?.title || subjectId}; retain a dated Attestation of its current revision.`)],
         suggestedValues: missing.length ? { programId: program.id, personId: missing[0].personId, subjectResourceIds: [missing[0].subjectId] } : {},
         populationIds: population, subjectPopulations, subjectIds: operatingSubjects.map(({ id }) => id), missingMembers: missing, resultIds: unique(results),
-        missingFacts: complete ? [] : [...(!operatingSubjects.length ? ["approved-subjects"] : []), ...(!population.length ? ["current-workforce"] : []), ...(missingAudiences.length ? ["configured-role-training-audience"] : []), ...unique(missing.flatMap(({ missingFacts }) => missingFacts))] };
+        missingFacts: complete ? [] : [...(!operatingSubjects.length ? ["approved-subjects"] : []), ...(!population.length ? ["current-workforce"] : []), ...(missingAudiences.length ? ["configured-role-training-audience"] : []), ...unique(missing.flatMap(({ missingFacts }) => missingFacts))],
+        ...(afterActivation ? { deferral: { kind: "after-activation", reason: `The remaining ${training ? "training" : "acknowledgements"} concern approved content that is not active yet. Collect them after activation; they do not block the Control collection review or activation.` } } : {}) };
     } else if (profile.id === "provider-access") {
       const { componentIds, grants } = providerAccessPopulation(loaded, program, selected);
       const assessments = await Promise.all(candidates.map(async (candidate) => {

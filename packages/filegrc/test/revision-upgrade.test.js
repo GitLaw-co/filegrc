@@ -173,7 +173,7 @@ test("a Framework selection change reopens its specific setup review", async (co
   assert.notEqual(assessCollectionReview(loaded, "framework", { programId: program.id }).status, "current");
 });
 
-test("later Control changes preserve the original independent reviewer requirement", async (context) => {
+test("later Control changes keep an owner-signed Control review current", async (context) => {
   const root = await mkdtemp(join(tmpdir(), "filegrc-control-review-history-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   await makeComprehensiveWorkspace(root, "11");
@@ -200,12 +200,13 @@ test("later Control changes preserve the original independent reviewer requireme
   await writeFile(component.path, `${JSON.stringify(component.record, null, 2)}\n`);
   loaded = await loadWorkspace(root);
   assert.equal(assessCollectionReview(loaded, "control", { programId: program.id }).complete, true);
+  // A Control owner may sign the review; ownership no longer invalidates it.
   review.reviewedByIds = ["person-example"];
   await writeFile(reviewPath, `${JSON.stringify(review, null, 2)}\n`);
   loaded = await loadWorkspace(root);
-  assert.equal(assessCollectionReview(loaded, "control", { programId: program.id }).complete, false);
+  assert.equal(assessCollectionReview(loaded, "control", { programId: program.id }).complete, true);
   const validation = await validateWorkspace(root);
-  assert.equal(validation.diagnostics.some(({ code }) => code === "conflicted-control-collection-reviewer"), true);
+  assert.equal(validation.diagnostics.some(({ code }) => code === "conflicted-control-collection-reviewer"), false);
 });
 
 test("legacy applicability decisions survive routine record changes across steps", async (context) => {

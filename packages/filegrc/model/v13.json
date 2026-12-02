@@ -3742,6 +3742,12 @@
             ]
           }
         },
+        "knownGapCheckIds": {
+          "type": "array",
+          "items": "string",
+          "label": "Known gap checks",
+          "description": "Program readiness preparation check IDs, such as baseline-obligation-backup-test, that this Action Item tracks as known gaps. While the Action Item is open with a current assignee and a due date, those checks do not block the Control collection review or content activation."
+        },
         "cancellation": {
           "type": "object",
           "objectType": "cancellation",

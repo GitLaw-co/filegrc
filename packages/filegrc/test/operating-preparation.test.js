@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { makeComprehensiveWorkspace } from "./fixtures.js";
 import { loadWorkspace } from "../src/workspace.js";
 import { assessOperatingPreparation, firstOperatingTasks } from "../src/operating-preparation.js";
-import { assessProgramReadiness } from "../src/program-readiness.js";
+import { assessProgramReadiness, controlOversightEligible } from "../src/program-readiness.js";
+import { validateWorkspace } from "../src/validate.js";
 import { runCli } from "../src/cli.js";
 import { captureCli } from "./helpers.js";
 
@@ -110,6 +111,51 @@ test("browser assessment and CLI expose the same grouped preparation and first-t
   assert.deepEqual(tasks(cli), tasks(domain));
   assert.equal(tasks(domain).filter(({ status }) => status !== "complete").length, 3);
   assert.equal(domain.canStartCandidatePeriod, false);
+});
+
+test("an open, assigned and dated Action Item records a preparation gap as known without blocking review or activation", async (context) => {
+  const { root, controls } = await fixture(context);
+  const groups = (readiness) => readiness.stages.find(({ id }) => id === "controls").items
+    .filter(({ id }) => ["prepare-baseline-evidence", "confirm-operating-ownership"].includes(id));
+  const before = await assessProgramReadiness(root, { asOf: "2026-10-13" });
+  assert.equal(before.preparationReady, false);
+  const checkIds = groups(before).flatMap(({ preparationChecks }) => preparationChecks.filter(({ blocking }) => blocking).map(({ id }) => id));
+  assert.ok(checkIds.length > 0);
+  const gap = {
+    id: "action-item-known-preparation-gaps", type: "action-item", title: "Close the preparation gaps after activation",
+    status: "open", assigneeIds: ["person-example"], sourceResourceId: controls[0].id,
+    completionWindow: { precision: "date", startsOn: "2026-10-13", dueOn: "2026-11-30", overdueOn: "2026-12-07" },
+    knownGapCheckIds: checkIds
+  };
+  const path = join(root, "data", "action-items", `${gap.id}.json`);
+  await mkdir(join(root, "data", "action-items"), { recursive: true });
+  const save = (record) => writeFile(path, `${JSON.stringify(record, null, 2)}\n`);
+  await save(gap);
+  const validation = await validateWorkspace(root);
+  assert.deepEqual(validation.diagnostics.filter(({ path: diagnosticPath }) => diagnosticPath?.includes(gap.id)), []);
+
+  const after = await assessProgramReadiness(root, { asOf: "2026-10-13" });
+  assert.equal(after.preparationReady, true);
+  assert.equal(controlOversightEligible(groups(after)), true, "deferred preparation groups do not hold back the Control collection review");
+  for (const group of groups(after)) {
+    assert.equal(group.status, "later", group.message);
+    assert.equal(group.preparationDeferred, true);
+    for (const check of group.preparationChecks.filter(({ complete }) => !complete)) {
+      assert.equal(check.blocking, false);
+      assert.deepEqual(check.deferral.actionItemIds, [gap.id]);
+      assert.equal(check.deferral.dueOn, "2026-11-30");
+      assert.equal(check.deferral.overdue, false);
+    }
+  }
+
+  await save({ ...gap, assigneeIds: ["person-missing-example"] });
+  assert.equal((await assessProgramReadiness(root, { asOf: "2026-10-13" })).preparationReady, false, "a known gap needs a current assignee");
+  await save({ ...gap, status: "done", completedOn: "2026-10-13", completionWindow: undefined });
+  assert.equal((await assessProgramReadiness(root, { asOf: "2026-10-13" })).preparationReady, false, "a closed Action Item does not defer missing work");
+  await save({ ...gap, knownGapCheckIds: checkIds.slice(1) });
+  const partial = await assessProgramReadiness(root, { asOf: "2026-10-13" });
+  assert.equal(partial.preparationReady, false, "every blocking check must be named");
+  assert.ok(groups(partial).some(({ preparationChecks }) => preparationChecks.find(({ id }) => id === checkIds[0])?.blocking === true));
 });
 
 test("baseline test readiness requires dated execution for the population, separate from applicability and recurring completion", async (context) => {

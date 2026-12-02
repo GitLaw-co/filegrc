@@ -2,15 +2,14 @@ import { reviewPayloadPath } from "./collection-review-handoff.js";
 import { scheduleReviewPacket, expandedScheduleDecisions } from "./schedule-review-packet.js";
 import { firstOperatingTasks } from "./operating-preparation.js";
 import { resourceIndex } from "./resource-index.js";
-import { scheduleSetIssues, scheduleReviewerConflicts } from "./schedule-set.js";
+import { scheduleSetIssues, scheduleSetOwnerIds } from "./schedule-set.js";
 import { calculationMemo, withAssessmentCache } from "./calculation-cache.js";
 import { readFile } from "node:fs/promises";
 import { modelSupports } from "../model/index.js";
 import {
   collectionRevision,
   collectionReviewDecisionMatches,
-  controlReviewerConflictIds,
-  reviewedControlConflictIds
+  controlCollectionOwnerIds
 } from "./collection-revision.js";
 import { collectionRecordProposals, retentionScheduleReviewScope, scopedCollectionRecords } from "./collection-scope.js";
 import { applyResourceBatch, applyRetentionScheduleReviewBatch, contentRevision, INTERNAL_WORKFLOW_CAPABILITIES } from "./files.js";
@@ -98,12 +97,13 @@ function assessCollectionReviewUncached(loaded, resourceType, options) {
       currentRevision
     }
   );
-  const scheduleConflicts = resourceType === "obligation" ? scheduleReviewerConflicts(loaded, program) : [];
-  const scheduleConflictIds = new Set(scheduleConflicts);
+  // Any active Person may approve the schedule set or review the Control
+  // collection, including someone who owns the work. SOC 2 does not require
+  // independence here; the owners are reported for context only.
   const reviewerEligibility = resourceType === "obligation"
-    ? { reviewerConflictIds: scheduleConflicts, eligibleReviewerIds: resourceIndex(loaded.resources).ofType("person").filter(({ status }) => status === "active").map(({ id }) => id).filter((id) => !scheduleConflictIds.has(id)) }
+    ? ownerReviewerContext(loaded, scheduleSetOwnerIds(loaded, program))
     : resourceType === "control"
-    ? assessControlReviewers(loaded, records)
+    ? ownerReviewerContext(loaded, controlCollectionOwnerIds(loaded, records))
     : resourceType === "retention-schedule-item" && modelSupports(loaded.model, "retention-schedule-approval")
       ? assessRetentionScheduleReviewers(loaded, records)
       : null;
@@ -119,9 +119,7 @@ function assessCollectionReviewUncached(loaded, resourceType, options) {
     : [];
   const recordProposals = collectionRecordProposals(loaded, resourceType, records, program);
   const incompleteRecordProposals = recordProposals.filter(({ complete: ready }) => !ready);
-  const reviewerConflicts = resourceType === "control" && Number(loaded.model.modelVersion) >= 11 && review
-    ? reviewedControlConflictIds(loaded, review)
-    : reviewerEligibility?.reviewerConflictIds || [];
+  const reviewerConflicts = reviewerEligibility?.reviewerConflictIds || [];
   const reviewersEligible = !reviewerEligibility || Boolean(
     review?.reviewedByIds?.length
     && review.reviewedByIds.every((id) => (
@@ -181,7 +179,7 @@ function assessCollectionReviewUncached(loaded, resourceType, options) {
       : revisionMatches && review?.status === "active" && !reviewersEligible
         ? resourceType === "retention-schedule-item"
           ? "Review the Data Retention Schedule again with a reviewer who does not own its governing document or an included schedule row."
-          : "Review the Control collection again with a reviewer who does not own an included Control or its enabled Obligation."
+          : `Review the ${configuration.title} again with a Person who was active on the review date.`
       : stale
         ? `${configuration.title} changed after the last confirmation. ${changesSinceReview.summary} Stored revision: ${displayRevision(review.collectionRevision)}. Current revision: ${displayRevision(currentRevision)}. Review the current records again.`
         : !records.length && !allowsEmptyCollection
@@ -279,7 +277,7 @@ async function planCollectionReviewUncached(input, options) {
         ? " This compact review omits unchanged rows. After reviewing them, set confirmUnchangedSchedules to true and retain expectedPriorReviewRevision and expectedCollectionRevision, or supply an explicit decision for every schedule." : "";
       throw new Error(issues[0].message + compactHint);
     }
-    if (!(options.reviewedByIds || []).length || options.reviewedByIds.some((id) => !assessment.eligibleReviewerIds.includes(id))) throw new Error("Schedule-set approval needs an independent active Person who does not own the selected Controls or schedules.");
+    if (!(options.reviewedByIds || []).length || options.reviewedByIds.some((id) => !assessment.eligibleReviewerIds.includes(id))) throw new Error("Schedule-set approval needs an active Person as reviewer.");
   }
   await requireControlReviewReady(loaded, resourceType, program.id);
   await requireRetentionScheduleReady(loaded, resourceType, program, retentionScope);
@@ -323,9 +321,9 @@ async function planCollectionReviewUncached(input, options) {
   }
   if (resourceType === "control") {
     const eligible = new Set(assessment.eligibleReviewerIds || []);
-    const conflicts = reviewedByIds.filter((id) => !eligible.has(id));
-    if (conflicts.length) {
-      throw new Error(`Control collection review needs a reviewer who does not own an included Control or its enabled Obligation: ${conflicts.join(", ")}.`);
+    const inactive = reviewedByIds.filter((id) => !eligible.has(id));
+    if (inactive.length) {
+      throw new Error(`Control collection review needs active People as reviewers: ${inactive.join(", ")}.`);
     }
   }
   if (resourceType === "retention-schedule-item" && modelSupports(loaded.model, "retention-schedule-approval")) {
@@ -510,12 +508,11 @@ async function requireRetentionScheduleReady(loaded, resourceType, program, rete
   if (approvalIssues.length) throw new Error(approvalIssues[0].message);
 }
 
-function assessControlReviewers(loaded, controls) {
-  const conflictIds = new Set(controlReviewerConflictIds(loaded, controls));
+function ownerReviewerContext(loaded, ownerIds) {
   const people = resourceIndex(loaded.resources).ofType("person").filter(({ status }) => status === "active");
   return {
-    eligibleReviewerIds: people.map(({ id }) => id).filter((id) => !conflictIds.has(id)),
-    reviewerConflictIds: [...conflictIds].sort()
+    eligibleReviewerIds: people.map(({ id }) => id),
+    ownerReviewerIds: [...new Set(ownerIds)].sort()
   };
 }
 

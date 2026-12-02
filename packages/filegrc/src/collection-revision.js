@@ -146,34 +146,17 @@ function originalCollectionReviewMatches(loaded, resourceType, review, options) 
   });
 }
 
-export function reviewedControlConflictIds(loaded, review) {
-  const snapshot = loaded.root && /^[a-f0-9]{40,64}$/i.test(review?.scopeRevision || "")
-    ? reviewHistoricalWorkspace(reviewHistoryContext(loaded.root, loaded), review.scopeRevision)
-    : null;
-  const source = snapshot || loaded;
-  let program;
-  try {
-    program = resolveProgram(source, review.scopeResourceIds?.[0]);
-  } catch {
-    return [];
-  }
-  const controls = scopedCollectionRecords(source, "control", program);
-  const controlIds = new Set(controls.map(({ id }) => id));
-  const byId = resourceIndex(source.resources).byId;
-  return controlReviewerConflictIds(source, controls, byId, controlIds);
-}
-
-export function controlReviewerConflictIds(loaded, controls, byId = resourceIndex(loaded.resources).byId, controlIds = new Set(controls.map(({ id }) => id))) {
-  const conflicts = new Set();
+export function controlCollectionOwnerIds(loaded, controls, byId = resourceIndex(loaded.resources).byId, controlIds = new Set(controls.map(({ id }) => id))) {
+  const owners = new Set();
   for (const control of controls) {
-    for (const id of currentPartyPeople(control.ownerIds || [], byId)) conflicts.add(id);
+    for (const id of currentPartyPeople(control.ownerIds || [], byId)) owners.add(id);
   }
   for (const obligation of resourceIndex(loaded.resources).related("obligation", "controlIds", controlIds).filter((record) => record.status === "active")) {
     // A team owns the work queue, but membership alone does not mean each member
-    // performed its work. Named people and appointment holders remain conflicts.
-    for (const id of queueOwnerPeople(obligation.ownerIds || [], byId)) conflicts.add(id);
+    // performed its work. Named people and appointment holders count as owners.
+    for (const id of queueOwnerPeople(obligation.ownerIds || [], byId)) owners.add(id);
   }
-  return [...conflicts].sort();
+  return [...owners].sort();
 }
 
 function historicallyEquivalentCollection(loaded, resourceType, stored, options, current) {
