@@ -9,3 +9,5 @@ npx filegrc complete-action ACTION_ITEM_ID completion-mutation.json --completed-
 ```
 
 Read `REVISION` from `npx filegrc get ACTION_ITEM_ID --mutation`. FileGRC rejects the wrong completion type. Mark ordinary Action Items `done` only after the work occurred, set `completedOn`, and link the completion record or evidence. Use `blocked` while a named dependency prevents work, and link that dependency with `blockingResourceIds`.
+
+To record a Program readiness preparation gap as known, keep the Action Item open with a current assignee and a due date, and list the check IDs from `npx filegrc program-readiness --json` in `knownGapCheckIds`. Those checks then stop blocking the Control collection review and content activation. Close the Action Item only after the real work is done; the checks then need their normal proof.

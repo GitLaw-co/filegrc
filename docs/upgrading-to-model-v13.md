@@ -33,6 +33,8 @@ The CLI and browser show the same gaps, existing records, acceptance conditions 
 
 For ownership, inspect existing implemented Control procedures and approved program Documents for discovery, triggering, reconciliation, queue checks and escalation. Link the procedures actually used in handoff Evidence, or select `operatingOwnership.procedureResourceIds`. The legacy `procedureDocumentId` still works. Rehearse manual operation and retain dated proof covering the adopted event rules and sources.
 
+A check that cannot be finished before activation can be recorded as a known gap: an open Action Item with a current assignee and a due date that lists the check ID in `knownGapCheckIds`. Known gaps do not block the Control Collection Review or activation. Training and acknowledgement gaps on approved content that is not active yet wait for that activation.
+
 No new independent approval is required solely for either group. Risk Assessments, Access Reviews, Documents, schedule decisions and preservation changes keep their normal reviews. Material changes to approved content require that content's existing review; unchanged approvals and historical Control oversight remain valid.
 
 Retrieval and preservation still require safe proof. Retain necessary control proof under approved retention rules; these checks do not require blanket log retention or retention of deleted customer content.
