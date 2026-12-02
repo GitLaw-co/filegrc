@@ -68,7 +68,7 @@ test("compact review explicitly reaffirms unchanged dispositions and saves the c
     && /confirmUnchangedSchedules.*expectedPriorReviewRevision.*expectedCollectionRevision/.test(error.message));
   await assert.rejects(planCollectionReview(root, { ...payload, expectedPriorReviewRevision: undefined }), /prior schedule review changed/);
   await assert.rejects(planCollectionReview(root, { ...payload, expectedPriorReviewRevision: "stale" }), /prior schedule review changed/);
-  await assert.rejects(planCollectionReview(root, { ...payload, reviewedByIds: ["person-example"] }), /independent/);
+  await assert.rejects(planCollectionReview(root, { ...payload, reviewedByIds: ["person-missing-example"] }), /active Person/);
   const tampered = { ...payload, scheduleReview: { ...payload.scheduleReview, rows: payload.scheduleReview.rows.map((row) => ({ ...row, state: "unchanged", priorDecision: { disposition: "retired" } })) } };
   await assert.rejects(planCollectionReview(root, { ...tampered, scheduleDecisions: tampered.scheduleDecisions.slice(1) }), /every linked Obligation/);
   await writeFile(draftPath, JSON.stringify(payload));
