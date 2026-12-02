@@ -22,6 +22,7 @@ import { NAV_GROUPS, NAV_ICONS } from "./navigation.js";
 import { STATUS_WORD_FUNCTIONS, STATUS_WORDS } from "./status-words.js";
 import { SITE_STATUS_FUNCTIONS } from "./site-status.js";
 import { actionAgentLine, AGENT_ACTIVITY_FUNCTIONS, agentActivityPanel } from "./agent-activity.js";
+import { CONTROL_PASS_RULE_FUNCTIONS } from "./control-pass-rules.js";
 import { ACTION_PRIORITY_ORDER, ACTION_STATUS_FUNCTIONS, actionTaskStatus, blocksStartLabel, SHORT_MONTHS } from "./action-status.js";
 
 export function dashboardProgramReadiness(programReadiness = {}) {
@@ -669,7 +670,7 @@ const NAV_GROUPS = ${JSON.stringify(NAV_GROUPS)};
 const NAV_ICONS = ${JSON.stringify(NAV_ICONS)};
 const ACTION_PRIORITY_ORDER = ${JSON.stringify(ACTION_PRIORITY_ORDER)};
 const SHORT_MONTHS = ${JSON.stringify(SHORT_MONTHS)};
-${[...STATUS_WORD_FUNCTIONS, ...CONTROL_AREA_FUNCTIONS, ...ACTION_STATUS_FUNCTIONS, ...SITE_STATUS_FUNCTIONS, ...AGENT_ACTIVITY_FUNCTIONS].map((fn) => fn.toString()).join("\n")}
+${[...STATUS_WORD_FUNCTIONS, ...CONTROL_AREA_FUNCTIONS, ...ACTION_STATUS_FUNCTIONS, ...SITE_STATUS_FUNCTIONS, ...AGENT_ACTIVITY_FUNCTIONS, ...CONTROL_PASS_RULE_FUNCTIONS].map((fn) => fn.toString()).join("\n")}
 const STAGE_PAGE_SUMMARIES = ${JSON.stringify({
   ...RESOURCE_PAGE_SUMMARIES,
   "utility:evidence-sources": "Check that each Control has an authoritative, retrievable evidence source.",
@@ -1334,6 +1335,56 @@ function loadAgentActivity() {
 function agentActivityDashboardPanel() {
   const activity = state.agentActivity;
   return agentActivityPanel(activity, { now: Date.now() + agentActivityClockOffset, base: "#/actions", className: "dash-card", limit: activity?.doneTodayLimit || 8 });
+}
+
+// What makes each control pass, for the controls list and a control's page. It
+// loads when one of them first shows and again after a minute; it has no timer.
+let controlPassRules = null;
+let controlPassRulesRequest = null;
+let controlPassRulesAt = 0;
+
+function controlPassRule(id) {
+  if (!controlPassRulesRequest && Date.now() - controlPassRulesAt > 60000) loadControlPassRules();
+  return controlPassRules?.controls?.[id] || null;
+}
+
+function loadControlPassRules() {
+  controlPassRulesAt = Date.now();
+  const before = JSON.stringify(controlPassRules);
+  controlPassRulesRequest = fetchJson("/api/control-pass-rules").then((result) => {
+    controlPassRules = result?.exists ? result : { exists: false };
+  }).catch(() => {
+    controlPassRules = controlPassRules || { exists: false };
+  }).finally(() => {
+    controlPassRulesRequest = null;
+    const route = parseRoute();
+    if (route.type === "control" && ["list", "detail"].includes(route.name) && JSON.stringify(controlPassRules) !== before && !document.querySelector("dialog[open]")) render();
+  });
+}
+
+async function pickMinimumBar(button) {
+  if (button.disabled) return;
+  const error = button.closest(".pass-rule").querySelector(".pass-rule-error");
+  error.textContent = "";
+  button.disabled = true;
+  button.textContent = "Saving…";
+  try {
+    const response = await fetch("/api/control-pass-rules", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ controlId: button.dataset.pickMinimumBar, barRevision: button.dataset.barRevision })
+    });
+    if (!response.ok) throw new Error(await responseMessage(response));
+    const pick = (await response.json()).pick;
+    const rule = controlPassRules?.controls?.[pick.controlId];
+    const person = state.resources.find(({ record }) => record.id === pick.by)?.record;
+    if (rule) Object.assign(rule, { canPick: false, picked: { by: pick.by, name: person?.title || pick.by, on: pick.on } });
+    render();
+  } catch (failure) {
+    error.textContent = failure.message;
+    button.disabled = false;
+    button.textContent = "Pick the minimum bar";
+  }
 }
 
 function withFragment(params) {
@@ -4791,8 +4842,9 @@ function listCell(type, record, name) {
   if (name !== "status") return formatValue(record[name], name, type, true);
   const lifecycle = type === "control" ? controlLaunchState(record.id) || displayStatus(record) : displayStatus(record);
   const word = recordStatusWord(type, record);
-  if (!word) return formatValue(lifecycle, name, type, true);
-  return '<span class="status-cell">' + statusPill(word) + '<small class="lifecycle-word">' + esc(choiceLabel(type, "status", lifecycle)) + '</small></span>';
+  const passRuleMark = type === "control" ? controlPassRuleMark(controlPassRule(record.id), record.status) : "";
+  if (!word) return formatValue(lifecycle, name, type, true) + passRuleMark;
+  return '<span class="status-cell">' + statusPill(word) + '<small class="lifecycle-word">' + esc(choiceLabel(type, "status", lifecycle)) + '</small>' + passRuleMark + '</span>';
 }
 
 // One toolbar line for list pages: search, a compact menu per filter, the
@@ -5111,6 +5163,7 @@ function renderDetail(main, type, id, params = new URLSearchParams()) {
   main.querySelector("[data-amend-nonmaterial]")?.addEventListener("click", () => openNonmaterialAmendmentDialog(amendmentTarget, amendmentTarget !== entry ? entry : null));
   main.querySelector("#edit-resource")?.addEventListener("click", () => openEditor(type, entry));
   main.querySelector(".detail-head [data-suggest-change]")?.addEventListener("click", () => openSuggestChangeDialog(type, entry));
+  main.querySelector("[data-pick-minimum-bar]")?.addEventListener("click", (event) => pickMinimumBar(event.currentTarget));
   main.querySelectorAll("[data-record-modal]").forEach((button) => button.addEventListener("click", () => {
     button.closest("details")?.removeAttribute("open");
     openRecordUtilityDialog(entry, button.dataset.recordModal);
@@ -5349,7 +5402,8 @@ function controlSummary(record, params) {
     ["risks", "Risks mitigated", risks.length, risksBody],
     ["policies", "Policies", policies.length, policiesBody]
   ];
-  return recordTabs(tabs, params.get("tab"));
+  return controlPassRulePanel(controlPassRule(record.id), { status: record.status, base: "#/actions", formatDate: (value) => formatCalendarDate(String(value).slice(0, 10)) })
+    + recordTabs(tabs, params.get("tab"));
 }
 
 function recordTabs(tabs, requested) {
@@ -8900,6 +8954,7 @@ html:has(>body.standalone-page),body.standalone-page{height:auto;overflow:visibl
 @media(max-width:620px){.action-card{padding:12px 14px}.action-card-head{flex-wrap:wrap}.action-tags{justify-content:flex-start}.action-response-choices label,.action-response-choices .button{flex:1 1 100%;justify-content:center}.action-option .button{flex:1 1 100%;justify-content:center}.action-response-submit .button{width:100%}.action-show-done{flex:1 1 auto}}
 .filter-bar{margin:0 0 14px}.filter-toolbar{display:flex;align-items:center;gap:8px;min-width:0}.filter-search{flex:1 1 220px;min-width:0}.filter-search input{width:100%;min-height:38px;border:1px solid var(--line);border-radius:7px;background:var(--field,#fff);color:var(--ink);padding:8px 11px;font-size:14px}.filter-buttons{display:flex;gap:6px;flex-wrap:wrap}.filter-menu{position:relative}.filter-menu>summary{display:inline-flex;align-items:center;gap:5px;min-height:38px;padding:0 11px;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--ink);font-size:13px;font-weight:650;white-space:nowrap;cursor:pointer;list-style:none}.filter-menu>summary::-webkit-details-marker{display:none}.filter-menu.active>summary{border-color:var(--accent);color:var(--accent)}.filter-menu>summary:focus-visible,.filter-options button:focus-visible,.filter-chip:focus-visible,.filter-clear:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.filter-caret{font-size:10px}.filter-options{position:absolute;z-index:30;top:calc(100% + 4px);left:0;display:grid;min-width:180px;max-width:min(320px,calc(100vw - 32px));max-height:320px;overflow:auto;padding:4px;border:1px solid var(--line);border-radius:8px;background:var(--panel);box-shadow:0 8px 24px rgba(0,0,0,.14)}.filter-options button{padding:8px 10px;border:0;border-radius:6px;background:none;color:var(--ink);text-align:left;font-size:13px;cursor:pointer;overflow-wrap:anywhere}.filter-options button:hover{background:var(--accent-soft)}.filter-options button[aria-pressed="true"]{font-weight:750;color:var(--accent)}.filter-options a{display:block;padding:8px 10px;border-radius:6px;color:var(--ink);text-decoration:none;font-size:13px}.filter-options a:hover{background:var(--accent-soft)}.filter-options a[aria-current="true"]{font-weight:750;color:var(--accent)}.filter-count{margin-left:auto;color:var(--muted);font-size:12px;white-space:nowrap}.filter-chips{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:8px}.filter-chip{display:inline-flex;align-items:center;gap:6px;min-height:30px;padding:3px 10px;border:1px solid var(--line);border-radius:999px;background:var(--accent-soft);color:var(--ink);font-size:12px;text-decoration:none;cursor:pointer}.filter-clear{border:0;background:none;color:var(--accent);font-size:12px;font-weight:700;cursor:pointer;text-decoration:underline;padding:4px}
 @media(max-width:620px){.filter-toolbar{flex-wrap:wrap}.filter-search{flex:1 1 100%}.filter-buttons{flex:1 1 auto}.filter-menu:last-child .filter-options{left:auto;right:0}}
+.pass-rule{margin:0 0 14px;padding:16px 20px}.pass-rule-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;font-size:13.5px;color:var(--muted)}.pass-rule-head h3{margin:0;font-size:16px;font-weight:600;color:var(--ink)}.pass-rule h4{display:flex;align-items:center;gap:8px;margin:0 0 4px;font-size:12px;font-weight:650;letter-spacing:.04em;text-transform:uppercase;color:var(--muted)}.pass-rule h4 .status-pill{letter-spacing:0;text-transform:none}.pass-rule-conditions{margin:12px 0 0;padding:0;list-style:none}.pass-rule-conditions li{display:grid;grid-template-columns:76px minmax(0,1fr);gap:10px;padding:8px 0;border-top:1px solid var(--line);font-size:13.5px;line-height:1.4;overflow-wrap:anywhere}.pass-rule-conditions strong{font-weight:600}.pass-rule-conditions small,.pass-rule-pick small,.pass-rule-recorded small{display:block;margin-top:2px;color:var(--muted);font-size:12.5px;font-weight:400}.pass-rule-state{font-size:12px;font-weight:650}.pass-rule-conditions .met .pass-rule-state{color:var(--tone-green-ink)}.pass-rule-conditions .unmet .pass-rule-state{color:var(--tone-red-ink)}.pass-rule-missing{padding:12px 0 0;border-top:1px solid var(--line)}.pass-rule-missing ul{margin:0;padding:0;list-style:none;font-size:13.5px;line-height:1.6}.pass-rule-missing p{margin:0;font-size:13.5px}.pass-rule-bars{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px 28px;margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}.pass-rule-bars p{margin:0;font-size:13.5px;line-height:1.5}.pass-rule-bars .pass-rule-pick{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-top:10px}.pass-rule-bars .pass-rule-recorded{margin-top:10px;padding:10px 12px;border-radius:8px;background:var(--accent-soft);font-weight:650}.pass-rule-error:empty{display:none}.pass-rule-mark{display:block;margin-top:2px;font-size:12px;font-weight:600;white-space:nowrap}.pass-rule-mark.tone-red{color:var(--tone-red-ink)}.pass-rule-mark.tone-green{color:var(--tone-green-ink)}
 .suggest-change-dialog{width:min(560px,calc(100vw - 32px))}.suggest-change-body{display:grid;gap:8px;margin-top:12px}.suggest-change-body label{font-weight:700;font-size:13px}.suggest-change-body textarea{width:100%;padding:9px;border:1px solid var(--line);border-radius:7px;background:var(--field,#fff);color:var(--ink)}.suggest-change-help{font-size:13px}.suggest-change-help summary{cursor:pointer;font-weight:700;padding:4px 0}.suggest-change-help h3{margin:12px 0 4px;font-size:13px}.suggest-change-help code{overflow-wrap:anywhere}.suggest-change-sent{margin:0;padding:10px 12px;border-radius:8px;background:var(--accent-soft);font-weight:650}.suggest-change-dialog .dialog-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:14px;flex-wrap:wrap}
 `;
 
