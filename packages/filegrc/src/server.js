@@ -95,6 +95,7 @@ import { scaffoldNonmaterialAmendment, saveNonmaterialAmendment } from "./nonmat
 import { loadWorkspace } from "./workspace.js";
 import { buildCommitFromEnv, createSiteStatus } from "./site-status.js";
 import { AGENT_DONE_TODAY_LIMIT, hasAgentActivity, summarizeAgentActivity } from "./agent-activity.js";
+import { createControlPassRules } from "./control-pass-rules.js";
 import { THEMED_APP_SCRIPT, THEMED_APP_STYLES } from "./theme.js";
 import { APP_SCRIPT, APP_STYLES, renderAcknowledgementsPage, renderActionsPage, renderAuditorLinksPage, renderHelpIndexPage, renderHelpMissingPage, renderHelpPage, renderIndex } from "./web.js";
 import { assertWorkspaceEngineVersion } from "./runtime-version.js";
@@ -114,6 +115,7 @@ const SUGGESTIONS_PATH = "/api/suggestions";
 const ACTION_SUMMARY_PATH = "/api/actions/summary";
 const SITE_STATUS_PATH = "/api/site-status";
 const AGENT_ACTIVITY_PATH = "/api/agent-activity";
+const CONTROL_PASS_RULES_PATH = "/api/control-pass-rules";
 const SUGGESTION_GUIDE_FILE = "suggest-a-change.md";
 // Shown in the "Suggest a change" dialog unless the workspace has faq/suggest-a-change.md.
 const DEFAULT_SUGGESTION_GUIDE = [
@@ -138,6 +140,7 @@ export function createFilegrcServer(input = process.cwd(), options = {}) {
   const auditorView = createAuditorView(input, { secret: options.auditorSecret, now: options.now });
   const actionRegister = createActionRegister(input, { decisionsBranch: options.actionDecisionsBranch, registerBranch: options.actionRegisterBranch, refreshMs: options.actionRefreshMs, pullRequestRepository: options.actionPullRequestRepository });
   const siteStatus = createSiteStatus(input, { actionRegister, buildCommit: options.buildCommit, hosted: Boolean(hostedAuth), startupSyncedAt: hostedAuth ? options.startupSyncedAt : null, now: options.now });
+  const controlPassRules = createControlPassRules(input, { actionRegister, now: options.now });
   // Locally, auditor links open on their own read-only listener, started with the
   // first link, so auditors never reach this editing server's routes. In hosted
   // mode the main server answers /auditor/ itself, behind the public URL.
@@ -186,7 +189,8 @@ export function createFilegrcServer(input = process.cwd(), options = {}) {
         : null;
       // Deciding on one's own action (or any action, for an admin) is the third.
       // Suggesting a change to a record is the fourth, open to everyone signed in.
-      const actionPersonId = hostedAuth && (url.pathname === ACTIONS_PATH || url.pathname === SUGGESTIONS_PATH || url.pathname === ACTION_SUMMARY_PATH)
+      // Picking a control's proposed minimum bar is the fifth, for its owner or an admin.
+      const actionPersonId = hostedAuth && (url.pathname === ACTIONS_PATH || url.pathname === SUGGESTIONS_PATH || url.pathname === ACTION_SUMMARY_PATH || url.pathname === CONTROL_PASS_RULES_PATH)
         ? verifySession(sessionCookie(request), options.hostedAuth.sessionSecret)?.personId
         : null;
       if (hostedAuth && !((attestingPersonId || actionPersonId) && request.method === "POST") && !admin
@@ -237,6 +241,25 @@ export function createFilegrcServer(input = process.cwd(), options = {}) {
             recordId: result.suggestion.recordId, suggestionId: result.suggestion.id, branch: result.branch, commit: result.commit
           })}`);
           return json(response, 201, { suggestion: result.suggestion });
+        } catch (error) {
+          const status = error.status ?? statusFor(error);
+          return json(response, status, { error: publicErrorMessage(error, status) });
+        }
+      }
+      // What makes each control pass, from audit/handover/control-status.json. A
+      // workspace without the file answers { exists: false }.
+      if (url.pathname === CONTROL_PASS_RULES_PATH && ["GET", "POST"].includes(request.method)) {
+        const viewer = actionPersonId ? await actionViewer(input, hostedAuth, request, actionPersonId) : null;
+        if (request.method === "GET") return json(response, 200, await controlPassRules.read({ viewer }));
+        if (!viewer) return json(response, 403, { error: "The minimum bar is picked on the hosted site." });
+        const payload = await readJson(request);
+        try {
+          const result = await controlPassRules.pick({ controlId: payload?.controlId, barRevision: payload?.barRevision, viewer });
+          console.log(`[filegrc audit] ${JSON.stringify({
+            event: "minimum-bar-accepted", personId: viewer.personId, email: viewer.email, controlId: result.pick.controlId,
+            pickId: result.pick.id, branch: result.branch, commit: result.commit
+          })}`);
+          return json(response, 201, { pick: result.pick });
         } catch (error) {
           const status = error.status ?? statusFor(error);
           return json(response, status, { error: publicErrorMessage(error, status) });
