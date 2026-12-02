@@ -20,6 +20,7 @@ import { ACTION_FILTER_KEYS, ACTION_KIND_LABELS, actionOptions, actionTables, is
 import { CONTROL_AREA_FUNCTIONS, CONTROL_AREA_RULES, CONTROL_AREAS } from "./control-areas.js";
 import { NAV_GROUPS, NAV_ICONS } from "./navigation.js";
 import { STATUS_WORD_FUNCTIONS, STATUS_WORDS } from "./status-words.js";
+import { SITE_STATUS_FUNCTIONS } from "./site-status.js";
 import { ACTION_PRIORITY_ORDER, ACTION_STATUS_FUNCTIONS, actionTaskStatus, blocksStartLabel, SHORT_MONTHS } from "./action-status.js";
 
 export function dashboardProgramReadiness(programReadiness = {}) {
@@ -656,7 +657,7 @@ const NAV_GROUPS = ${JSON.stringify(NAV_GROUPS)};
 const NAV_ICONS = ${JSON.stringify(NAV_ICONS)};
 const ACTION_PRIORITY_ORDER = ${JSON.stringify(ACTION_PRIORITY_ORDER)};
 const SHORT_MONTHS = ${JSON.stringify(SHORT_MONTHS)};
-${[...STATUS_WORD_FUNCTIONS, ...CONTROL_AREA_FUNCTIONS, ...ACTION_STATUS_FUNCTIONS].map((fn) => fn.toString()).join("\n")}
+${[...STATUS_WORD_FUNCTIONS, ...CONTROL_AREA_FUNCTIONS, ...ACTION_STATUS_FUNCTIONS, ...SITE_STATUS_FUNCTIONS].map((fn) => fn.toString()).join("\n")}
 const STAGE_PAGE_SUMMARIES = ${JSON.stringify({
   ...RESOURCE_PAGE_SUMMARIES,
   "utility:evidence-sources": "Check that each Control has an authoritative, retrievable evidence source.",
@@ -738,6 +739,8 @@ async function start() {
   window.addEventListener("resize", positionCurrentOnboarding);
   window.addEventListener("scroll", positionCurrentOnboarding, true);
   render();
+  // A static build has no server to ask.
+  if (!embedded) watchSiteStatus();
   loadStateForRoute();
   scheduleRepositorySyncPoll();
   maybeRequestOnboarding();
@@ -928,7 +931,7 @@ function buildNavigation(route) {
       : "";
     return '<section class="nav-group sp-group' + (open ? " open" : "") + (current ? " has-current" : "") + '" data-group="sp:' + esc(group.id) + '"><button class="sp-group-toggle" type="button" aria-expanded="' + open + '" aria-controls="sp-group-' + esc(group.id) + '">' + navIcon(group.icon) + '<span>' + esc(group.title) + '</span><svg class="nav-chevron" viewBox="0 0 12 12" aria-hidden="true"><path d="M4 2.5 7.5 6 4 9.5"></path></svg></button><div class="sp-links" id="sp-group-' + esc(group.id) + '">' + links.map((link) => link.html).join("") + moreBlock + '</div></section>';
   }).join("");
-  return '<aside class="sidebar sp-sidebar" id="sidebar-navigation"><button class="nav-close" type="button" aria-label="Close navigation">×</button><a href="#/" class="brand"><img class="mark" src="./logo-mark-white.png" alt="" width="39" height="39"><span><strong>' + esc(state.workspace.brandName || document.body.dataset.appName || "FileGRC") + '</strong><small>' + esc(state.workspace.brandSubtitle || "SOC 2 workspace") + '</small></span></a><label class="search mobile-sidebar-search"><span aria-hidden="true">⌕</span><input data-global-search type="search" placeholder="Search records" aria-label="Search records"></label><nav class="sidebar-nav sp-nav" aria-label="Main">' + dashboard + groups + '</nav>' + sidebarGuidePanel() + '<div class="sidebar-footer">' + helpNavigation(route) + '<a class="organization-nav ' + (organizationCurrent ? "current" : "") + '" href="#/organization"><span class="organization-mark">' + esc(initial) + '</span><span><strong>' + esc(organizationName) + '</strong><small>Organization</small></span><span class="organization-arrow">›</span></a></div></aside><button class="nav-scrim" type="button" aria-label="Close navigation"></button>';
+  return '<aside class="sidebar sp-sidebar" id="sidebar-navigation"><button class="nav-close" type="button" aria-label="Close navigation">×</button><a href="#/" class="brand"><img class="mark" src="./logo-mark-white.png" alt="" width="39" height="39"><span><strong>' + esc(state.workspace.brandName || document.body.dataset.appName || "FileGRC") + '</strong><small>' + esc(state.workspace.brandSubtitle || "SOC 2 workspace") + '</small></span></a><label class="search mobile-sidebar-search"><span aria-hidden="true">⌕</span><input data-global-search type="search" placeholder="Search records" aria-label="Search records"></label><nav class="sidebar-nav sp-nav" aria-label="Main">' + dashboard + groups + '</nav>' + sidebarGuidePanel() + '<div class="sidebar-footer">' + helpNavigation(route) + '<a class="organization-nav ' + (organizationCurrent ? "current" : "") + '" href="#/organization"><span class="organization-mark">' + esc(initial) + '</span><span><strong>' + esc(organizationName) + '</strong><small>Organization</small></span><span class="organization-arrow">›</span></a><div class="site-status-slot">' + siteStatusLine() + '</div></div></aside><button class="nav-scrim" type="button" aria-label="Close navigation"></button>';
 }
 
 // One sidebar link, or null when the workspace does not have that page: a record type
@@ -2240,6 +2243,46 @@ function collectionReviewVisible(type) {
 // The server sets data-help-href only when the workspace has help pages in faq/,
 // and data-actions-href only when it has an action register in actions/. Both open
 // inside the app, at #/help and #/actions.
+// What this site is showing and how fresh it is, at the bottom of the sidebar.
+let siteStatus = null;
+let siteStatusClockOffset = 0;
+let siteStatusLoadedSite = null;
+let siteStatusUnreachable = false;
+
+function siteStatusLine() {
+  const view = describeSiteStatus(siteStatus, { now: Date.now() + siteStatusClockOffset, loadedSite: siteStatusLoadedSite, unreachable: siteStatusUnreachable });
+  if (!view) return "";
+  const label = view.reload ? '<button class="site-status-reload" type="button">' + esc(view.label) + '</button>' : '<strong>' + esc(view.label) + '</strong>';
+  return '<div class="site-status site-status-' + view.level + '" title="' + esc(view.detail.join("\n")) + '"><span class="site-status-dot" aria-hidden="true"></span><span class="site-status-text">' + label + (view.versions ? '<small>' + esc(view.versions) + '</small>' : "") + '</span></div>';
+}
+
+function paintSiteStatus() {
+  const slot = root.querySelector(".site-status-slot");
+  if (slot) slot.innerHTML = siteStatusLine();
+}
+
+async function loadSiteStatus() {
+  try {
+    const response = await fetch("/api/site-status", { headers: { accept: "application/json" } });
+    if (!response.ok) throw new Error("Site status unavailable.");
+    siteStatus = await response.json();
+    siteStatusClockOffset = siteStatus.now - Date.now();
+    siteStatusLoadedSite ??= siteStatus.site?.commit || siteStatus.site?.version || null;
+    siteStatusUnreachable = false;
+  } catch {
+    siteStatusUnreachable = true;
+  }
+  paintSiteStatus();
+}
+
+function watchSiteStatus() {
+  loadSiteStatus();
+  setInterval(loadSiteStatus, 60000);
+  setInterval(paintSiteStatus, 20000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) loadSiteStatus(); });
+  root.addEventListener("click", (event) => { if (event.target.closest(".site-status-reload")) location.reload(); });
+}
+
 function helpNavigation(route = {}) {
   const help = document.body.dataset.helpHref;
   return help ? '<a class="help-nav' + (route.name === "help" ? " current" : "") + '" href="#/help">Help</a>' : "";
@@ -8602,7 +8645,7 @@ export const APP_STYLES = String.raw`
 html,body{height:100%;overflow:hidden}.shell{grid-template-columns:248px minmax(0,1fr);height:100vh;min-height:0}.sidebar{display:flex;flex-direction:column;height:100vh;overflow:hidden;overscroll-behavior:contain}.workspace{height:100vh;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
 .topbar{height:63px}
 .sidebar-nav{scrollbar-width:none;-ms-overflow-style:none}.sidebar-nav::-webkit-scrollbar{display:none}
-.brand{flex:0 0 auto;margin-bottom:18px}.sidebar-nav{--nav-control-width:14px;flex:1;min-height:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;padding-right:1px}.nav-home{margin-bottom:10px}.nav-stage>.nav-heading{display:grid;grid-template-columns:24px minmax(0,1fr) var(--nav-control-width);gap:6px;align-items:center;padding:7px 6px;border-radius:7px;color:#d5d9ed;text-align:left;text-transform:none;letter-spacing:0}.nav-stage>.nav-heading:hover{background:rgba(255,255,255,.08);color:#fff}.nav-stage-number{display:grid;place-items:center;width:22px;height:22px;border:1px solid rgba(255,255,255,.26);border-radius:50%;font-size:9.6px}.nav-stage-copy,.nav-stage-copy strong,.nav-stage-copy small{display:block;min-width:0}.nav-stage-copy strong{font-size:12px;line-height:1.25}.nav-stage-copy small{margin-top:2px;color:#aeb6d8;font-size:9.6px;line-height:1.25;font-weight:500}.nav-stage>.nav-items{margin:2px 0 8px 17px;padding:1px 0 5px 12px;border-left:1px solid rgba(255,255,255,.14)}.nav-subgroup>.nav-subheading,.nav-subgroup>.nav-items a{width:100%;display:grid;grid-template-columns:minmax(0,1fr) var(--nav-control-width);gap:6px;align-items:center;padding-right:6px}.nav-subgroup>.nav-subheading{border:0;background:none;padding-top:7px;padding-bottom:4px;padding-left:7px;color:#919bc4;text-align:left;text-transform:uppercase;letter-spacing:.09em;font-size:9.6px;font-weight:780;cursor:pointer}.nav-control,.nav-control-slot{justify-self:end;width:var(--nav-control-width);text-align:right}.nav-subgroup>.nav-items{padding:1px 0 4px 3px}.nav-subgroup>.nav-items a{padding-top:6px;padding-bottom:6px;padding-left:8px;font-size:13.2px}.nav-group.open>.nav-heading>.chevron:before,.nav-group.open>.nav-subheading>.chevron:before{transform:rotate(45deg)}.nav-stage.open>.nav-items>.nav-subgroup:not(.open)>.nav-items{display:none}.sidebar-footer{flex:0 0 auto;margin:10px -18px -18px;padding:10px 18px 14px;background:#000024;border-top:1px solid rgba(255,255,255,.14)}.help-nav{display:block;margin-bottom:4px;padding:8px;border-radius:8px;color:#eef1ff;font-size:12px;font-weight:700;text-decoration:none}.help-nav:hover{background:rgba(255,255,255,.11)}.organization-nav{display:grid;grid-template-columns:32px minmax(0,1fr) 12px;gap:9px;align-items:center;padding:8px;border-radius:8px;color:#eef1ff;text-decoration:none}.organization-nav:hover,.organization-nav.current{background:rgba(255,255,255,.11)}.organization-mark{display:grid;place-items:center;width:32px;height:32px;border:1px solid rgba(255,255,255,.25);border-radius:50%;background:rgba(255,255,255,.08);font-size:13.2px;font-weight:800}.organization-nav strong,.organization-nav small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.organization-nav strong{font-size:12px}.organization-nav small{margin-top:2px;color:#aeb6d8;font-size:9.6px}.organization-arrow{color:#aeb6d8;font-size:19.2px}.organization-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.organization-links{display:grid}.organization-links a{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;border-top:1px solid var(--line);text-decoration:none}.organization-links a:first-child{padding-top:0;border-top:0}.organization-links strong,.organization-links small{display:block}.organization-links strong{font-size:13.2px}.organization-links small{margin-top:3px;color:var(--muted);font-size:10.8px;line-height:1.4}.organization-links b{color:var(--accent);font-size:13.2px}.organization-links a:hover strong{color:var(--accent)}
+.brand{flex:0 0 auto;margin-bottom:18px}.sidebar-nav{--nav-control-width:14px;flex:1;min-height:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;padding-right:1px}.nav-home{margin-bottom:10px}.nav-stage>.nav-heading{display:grid;grid-template-columns:24px minmax(0,1fr) var(--nav-control-width);gap:6px;align-items:center;padding:7px 6px;border-radius:7px;color:#d5d9ed;text-align:left;text-transform:none;letter-spacing:0}.nav-stage>.nav-heading:hover{background:rgba(255,255,255,.08);color:#fff}.nav-stage-number{display:grid;place-items:center;width:22px;height:22px;border:1px solid rgba(255,255,255,.26);border-radius:50%;font-size:9.6px}.nav-stage-copy,.nav-stage-copy strong,.nav-stage-copy small{display:block;min-width:0}.nav-stage-copy strong{font-size:12px;line-height:1.25}.nav-stage-copy small{margin-top:2px;color:#aeb6d8;font-size:9.6px;line-height:1.25;font-weight:500}.nav-stage>.nav-items{margin:2px 0 8px 17px;padding:1px 0 5px 12px;border-left:1px solid rgba(255,255,255,.14)}.nav-subgroup>.nav-subheading,.nav-subgroup>.nav-items a{width:100%;display:grid;grid-template-columns:minmax(0,1fr) var(--nav-control-width);gap:6px;align-items:center;padding-right:6px}.nav-subgroup>.nav-subheading{border:0;background:none;padding-top:7px;padding-bottom:4px;padding-left:7px;color:#919bc4;text-align:left;text-transform:uppercase;letter-spacing:.09em;font-size:9.6px;font-weight:780;cursor:pointer}.nav-control,.nav-control-slot{justify-self:end;width:var(--nav-control-width);text-align:right}.nav-subgroup>.nav-items{padding:1px 0 4px 3px}.nav-subgroup>.nav-items a{padding-top:6px;padding-bottom:6px;padding-left:8px;font-size:13.2px}.nav-group.open>.nav-heading>.chevron:before,.nav-group.open>.nav-subheading>.chevron:before{transform:rotate(45deg)}.nav-stage.open>.nav-items>.nav-subgroup:not(.open)>.nav-items{display:none}.sidebar-footer{flex:0 0 auto;margin:10px -18px -18px;padding:10px 18px 14px;background:#000024;border-top:1px solid rgba(255,255,255,.14)}.site-status{display:flex;gap:7px;align-items:flex-start;margin-top:6px;padding:5px 8px;border-radius:6px;color:var(--muted-foreground,#6b7280);font-size:11px;line-height:1.35;cursor:default}.site-status-text{min-width:0}.site-status strong,.site-status small{display:block}.site-status strong{font-weight:600}.site-status small{font-size:10px;font-variant-numeric:tabular-nums;opacity:.85;overflow-wrap:anywhere}.site-status-dot{flex:0 0 auto;width:7px;height:7px;margin-top:4px;border-radius:50%;background:var(--tone-grey-line,#d1d5db)}.site-status-ok .site-status-dot{background:var(--tone-green-line,#16a34a)}.site-status-warn{background:var(--tone-amber-bg,#fffbeb);color:var(--tone-amber-ink,#78350f)}.site-status-warn .site-status-dot{background:var(--tone-amber-line,#d97706)}.site-status-stale{background:var(--tone-red-bg,#fef2f2);color:var(--tone-red-ink,#7f1d1d)}.site-status-stale .site-status-dot{background:var(--tone-red-line,#dc2626)}.site-status-reload{display:block;padding:0;border:0;background:none;color:inherit;font-weight:600;text-align:left;text-decoration:underline;cursor:pointer}.help-nav{display:block;margin-bottom:4px;padding:8px;border-radius:8px;color:#eef1ff;font-size:12px;font-weight:700;text-decoration:none}.help-nav:hover{background:rgba(255,255,255,.11)}.organization-nav{display:grid;grid-template-columns:32px minmax(0,1fr) 12px;gap:9px;align-items:center;padding:8px;border-radius:8px;color:#eef1ff;text-decoration:none}.organization-nav:hover,.organization-nav.current{background:rgba(255,255,255,.11)}.organization-mark{display:grid;place-items:center;width:32px;height:32px;border:1px solid rgba(255,255,255,.25);border-radius:50%;background:rgba(255,255,255,.08);font-size:13.2px;font-weight:800}.organization-nav strong,.organization-nav small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.organization-nav strong{font-size:12px}.organization-nav small{margin-top:2px;color:#aeb6d8;font-size:9.6px}.organization-arrow{color:#aeb6d8;font-size:19.2px}.organization-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.organization-links{display:grid}.organization-links a{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;border-top:1px solid var(--line);text-decoration:none}.organization-links a:first-child{padding-top:0;border-top:0}.organization-links strong,.organization-links small{display:block}.organization-links strong{font-size:13.2px}.organization-links small{margin-top:3px;color:var(--muted);font-size:10.8px;line-height:1.4}.organization-links b{color:var(--accent);font-size:13.2px}.organization-links a:hover strong{color:var(--accent)}
 .nav-stage>.nav-items>a.nav-direct{display:grid;grid-template-columns:minmax(0,1fr) var(--nav-control-width);gap:6px;align-items:center;width:100%;padding:6px 6px 6px 7px;font-size:13.2px}
 .nav-heading-row{display:grid;grid-template-columns:minmax(0,1fr) 24px;gap:2px;align-items:stretch}.nav-heading-row>.nav-heading{display:grid;grid-template-columns:24px minmax(0,1fr);gap:6px;align-items:center;width:100%;padding:7px 6px;border-radius:7px;color:#d5d9ed;text-align:left;text-transform:none;letter-spacing:0;text-decoration:none}.nav-heading-row>.nav-heading:hover,.nav-heading-row>.nav-heading.current{background:rgba(255,255,255,.1);color:#fff}.nav-toggle{display:grid;place-items:center;width:24px;height:auto;min-height:100%;padding:0;border:0;border-radius:6px;background:none;color:#aeb6d8;cursor:pointer}.nav-toggle:hover{background:rgba(255,255,255,.1);color:#fff}.nav-chevron{display:block;width:12px;height:12px;place-self:center;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;transition:transform .15s}.nav-subheading-row{display:grid;grid-template-columns:minmax(0,1fr) 22px;gap:2px;align-items:center;width:100%;padding:0;border:0;border-radius:6px;background:none;color:#919bc4;cursor:pointer}.nav-subheading-row:hover{background:rgba(255,255,255,.1);color:#fff}.nav-subheading-row>.nav-subheading{display:flex;align-items:center;min-width:0;padding:7px;color:inherit;text-align:left;text-transform:uppercase;letter-spacing:.09em;font-size:9.6px;font-weight:780}.nav-group.open>.nav-heading-row .nav-chevron,.nav-group.open>.nav-subheading-row .nav-chevron{transform:rotate(90deg)}
 .stage-instructions{margin-top:14px;padding:0 18px;background:var(--panel);border:1px solid var(--line);border-radius:10px}.stage-instructions>summary{padding:14px 0;cursor:pointer;font-size:12px;font-weight:700}.stage-instructions-body{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:18px;padding:2px 0 18px}.stage-instructions h3{margin:0 0 7px;font-size:12px}.stage-instructions ol{margin:0;padding-left:20px}.stage-instructions li{margin:0 0 6px;color:var(--muted);font-size:11px;line-height:1.5}
