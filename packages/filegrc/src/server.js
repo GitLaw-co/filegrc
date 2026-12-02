@@ -94,6 +94,7 @@ import {
 import { scaffoldNonmaterialAmendment, saveNonmaterialAmendment } from "./nonmaterial-amendments.js";
 import { loadWorkspace } from "./workspace.js";
 import { buildCommitFromEnv, createSiteStatus } from "./site-status.js";
+import { AGENT_DONE_TODAY_LIMIT, hasAgentActivity, summarizeAgentActivity } from "./agent-activity.js";
 import { THEMED_APP_SCRIPT, THEMED_APP_STYLES } from "./theme.js";
 import { APP_SCRIPT, APP_STYLES, renderAcknowledgementsPage, renderActionsPage, renderAuditorLinksPage, renderHelpIndexPage, renderHelpMissingPage, renderHelpPage, renderIndex } from "./web.js";
 import { assertWorkspaceEngineVersion } from "./runtime-version.js";
@@ -112,6 +113,7 @@ const ACTIONS_PATH = "/actions";
 const SUGGESTIONS_PATH = "/api/suggestions";
 const ACTION_SUMMARY_PATH = "/api/actions/summary";
 const SITE_STATUS_PATH = "/api/site-status";
+const AGENT_ACTIVITY_PATH = "/api/agent-activity";
 const SUGGESTION_GUIDE_FILE = "suggest-a-change.md";
 // Shown in the "Suggest a change" dialog unless the workspace has faq/suggest-a-change.md.
 const DEFAULT_SUGGESTION_GUIDE = [
@@ -241,6 +243,13 @@ export function createFilegrcServer(input = process.cwd(), options = {}) {
         }
       }
       if (request.method === "GET" && url.pathname === SITE_STATUS_PATH) return json(response, 200, await siteStatus.read());
+      // What the agent behind the action register did and is doing. It reads the
+      // register through the same view as the Actions page, so it shares its refresh.
+      if (request.method === "GET" && url.pathname === AGENT_ACTIVITY_PATH) {
+        const view = await actionRegister.view();
+        const now = (options.now ?? Date.now)();
+        return json(response, 200, { now, exists: view.exists, entries: view.activity ?? [], ...agentActivityView(view, now), doneTodayLimit: AGENT_DONE_TODAY_LIMIT });
+      }
       if (request.method === "GET" && url.pathname === ACTION_SUMMARY_PATH) {
         const view = await actionRegister.view();
         const summary = view.exists ? summarizeActions(view.actions, { viewerPersonId: actionPersonId || null, limit: 8, today: new Date((options.now ?? Date.now)()).toISOString().slice(0, 10) }) : null;
@@ -262,7 +271,7 @@ export function createFilegrcServer(input = process.cwd(), options = {}) {
       }
       if (url.pathname === ACTIONS_PATH && ["GET", "POST"].includes(request.method)) {
         const viewer = actionPersonId ? await actionViewer(input, hostedAuth, request, actionPersonId) : null;
-        return await actions(actionRegister, request, response, url, viewer, observationPeriodStart((await loadWorkspace(input)).resources));
+        return await actions(actionRegister, request, response, url, viewer, observationPeriodStart((await loadWorkspace(input)).resources), options.now ?? Date.now);
       }
       if (attestingPersonId && ["GET", "POST"].includes(request.method)) {
         return await acknowledgements(input, request, response, url, attestingPersonId, requestOptions, actionRegister);
@@ -1172,10 +1181,20 @@ function isPageNavigation(request) {
 // Everyone signed in can read the register; only the owner or an admin can
 // decide. A decision is saved away from the authoritative branch, then the page
 // shows it as pending until the register records it.
-async function actions(register, request, response, url, viewer, periodStart = null) {
+// The Agent activity groups for a register view; `enabled` is false when the
+// register holds nothing from an agent, so the pages show no panel.
+function agentActivityView(view, now) {
+  return {
+    enabled: view.exists === true && hasAgentActivity(view),
+    ...summarizeAgentActivity({ entries: view.activity ?? [], actions: view.actions ?? [], people: view.people ?? [], now })
+  };
+}
+
+async function actions(register, request, response, url, viewer, periodStart = null, clock = Date.now) {
   let fragment = url.searchParams.has("fragment");
   const page = async (status, extra = {}) => {
     const view = await register.view();
+    const now = clock();
     const filters = actionFilters(extra.filterParams ?? url.searchParams, viewer?.personId);
     const today = new Date().toISOString().slice(0, 10);
     const ordered = (list) => [...list].sort(compareActionsByUrgency(today)).map((action) => ({
@@ -1215,7 +1234,9 @@ async function actions(register, request, response, url, viewer, periodStart = n
       decided: extra.decided ?? (url.searchParams.get("decided") ? { actionId: url.searchParams.get("decided"), outcome: url.searchParams.get("outcome") } : null),
       error: extra.error ?? null,
       fragment,
-      periodStart
+      periodStart,
+      now,
+      activity: agentActivityView(view, now)
     }), "text/html; charset=utf-8");
   };
   if (request.method === "GET") return page(200);

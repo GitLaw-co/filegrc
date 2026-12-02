@@ -1,4 +1,5 @@
 import { compareActions } from "./action-status.js";
+import { AGENT_ACTIVITY_FILE, parseAgentActivity } from "./agent-activity.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -214,8 +215,9 @@ export function actionRegisterBranchFromEnv(env = process.env) {
   return String(env[ACTION_REGISTER_BRANCH_ENV] ?? "").trim() || undefined;
 }
 
-// Every `actions/<ID>.json` whose `id` matches its file name. `schema.json` and
-// anything that does not parse are listed as problems instead of being dropped silently.
+// Every `actions/<ID>.json` whose `id` matches its file name. Anything that does
+// not parse is listed as a problem instead of being dropped silently. `schema.json`,
+// `pending.json` and `activity.json` are not actions.
 export async function loadActionRegister(input) {
   const directory = join(resolveWorkspaceRoot(input), ACTION_DIRECTORY);
   let entries;
@@ -235,7 +237,7 @@ export async function parseActionFiles(files) {
   const actions = [];
   const problems = [];
   const names = files.map(({ name }) => name)
-    .filter((name) => name.endsWith(".json") && !["schema.json", ACTION_PENDING_FILE].includes(name)).sort();
+    .filter((name) => name.endsWith(".json") && !["schema.json", ACTION_PENDING_FILE, AGENT_ACTIVITY_FILE].includes(name)).sort();
   const byName = new Map(files.map((file) => [file.name, file]));
   for (const name of names) {
     const stem = name.slice(0, -".json".length);
@@ -249,7 +251,10 @@ export async function parseActionFiles(files) {
     }
   }
   const pending = byName.has(ACTION_PENDING_FILE) ? parsePendingReviews(await byName.get(ACTION_PENDING_FILE).read(), problems) : [];
-  return { exists: true, actions, problems, pending };
+  // The agent's log (see agent-activity.js). Without the file there is none.
+  const hasActivity = byName.has(AGENT_ACTIVITY_FILE);
+  const activity = hasActivity ? parseAgentActivity(await byName.get(AGENT_ACTIVITY_FILE).read(), problems) : [];
+  return { exists: true, actions, problems, pending, activity, hasActivity };
 }
 
 // actions/pending.json, written by whoever can see open pull requests (FileGRC
@@ -654,7 +659,7 @@ export function createActionRegister(input, options = {}) {
     const waiting = resolveWaitingOn(reviews.actions);
     problems.push(...reviews.problems, ...waiting.problems);
     const actions = await withPullRequests(waiting.actions, remote, problems);
-    return { exists: true, actions, problems, decisions, people };
+    return { exists: true, actions, problems, decisions, people, activity: register.activity ?? [], hasActivity: register.hasActivity === true };
   }
 
   async function decide(request) {
