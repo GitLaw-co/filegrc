@@ -217,3 +217,47 @@ test("individual command limits survive nested aggregate budgets and kill hung G
   }, { commandTimeoutMs: 30 });
   assert.ok(performance.now() - started < 1_000, "the aggregate deadline replaced the individual timeout");
 });
+
+test("a later page load at the same revision reuses calculated sections, and a changed workspace does not", async (context) => {
+  const { root, url, token } = await fixture(context);
+  const calculated = [];
+  const previousTiming = process.env.FILEGRC_TIMING;
+  const previousError = console.error;
+  process.env.FILEGRC_TIMING = "1";
+  console.error = (line, ...rest) => {
+    const match = /^\[filegrc timing\] (.*)$/.exec(String(line));
+    if (!match) return previousError(line, ...rest);
+    const entry = JSON.parse(match[1]);
+    if (entry.operation === "state-section") calculated.push(...Object.keys(entry).filter((key) => /^state-(section-|validation)/.test(key)));
+  };
+  context.after(() => {
+    console.error = previousError;
+    if (previousTiming === undefined) delete process.env.FILEGRC_TIMING;
+    else process.env.FILEGRC_TIMING = previousTiming;
+  });
+  const load = async (stateToken) => {
+    for (const section of ["repository", "program", "workflow"]) {
+      assert.equal((await fetch(`${url}${sectionPath(section, stateToken)}`)).status, 200);
+    }
+  };
+  const bootstrap = async () => (await (await fetch(`${url}/api/state/bootstrap`)).json()).stateToken;
+
+  await load(token);
+  assert.ok(calculated.includes("state-section-program"));
+  assert.ok(calculated.includes("state-validation"));
+
+  calculated.length = 0;
+  const second = await bootstrap();
+  assert.notEqual(second, token);
+  await load(second);
+  assert.deepEqual(calculated.filter((key) => key !== "state-section-repository"), [],
+    "only the live repository status is calculated again");
+
+  calculated.length = 0;
+  const workspacePath = join(root, "data", "workspace.json");
+  const workspace = JSON.parse(await readFile(workspacePath, "utf8"));
+  await writeFile(workspacePath, `${JSON.stringify({ ...workspace, title: `${workspace.title} (renamed)` }, null, 2)}\n`);
+  await load(await bootstrap());
+  assert.ok(calculated.includes("state-section-program"), "a changed workspace is calculated again");
+  assert.ok(calculated.includes("state-validation"));
+});

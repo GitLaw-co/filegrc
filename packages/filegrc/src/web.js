@@ -8734,7 +8734,11 @@ async function pendingStateFetch(url) {
       return new Response(JSON.stringify({ error: "The workspace state changed. Retry loading." }), { status: 409 });
     }
     if (Date.now() >= expiresAt) throw new Error("This workspace calculation is taking too long. Retry loading.");
-    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    // The server already held this request until the calculation finished or its
+    // wait ran out, so ask again almost at once. Waiting longer here only delays a
+    // finished result, and on hosts that allocate CPU per request it also pauses
+    // the calculation while no request is open.
+    await new Promise((resolve) => setTimeout(resolve, 100));
   }
 }
 
