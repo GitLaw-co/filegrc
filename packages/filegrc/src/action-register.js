@@ -442,6 +442,12 @@ export function createActionRegister(input, options = {}) {
   const configuredRepository = options.pullRequestRepository ? String(options.pullRequestRepository).toLowerCase() : null;
   let remoteRepository;
   const blobCache = new Map();
+  // Action files by blob id. A blob id names its content, so an entry never goes
+  // stale; only the files of the register as last listed are kept.
+  let actionSources = new Map();
+  // The pull request heads the page last showed, read again every `refreshMs`.
+  // An Approve always checks the current heads itself, and stores what it saw here.
+  const shownHeads = new Map();
   let lastFetchAt = 0;
   let lastFetchOkAt = 0;
   let lastFetchFailed = false;
@@ -509,14 +515,21 @@ export function createActionRegister(input, options = {}) {
     const base = `${await prefix()}${ACTION_DIRECTORY}/`;
     const listing = await runGitCommand(root, ["ls-tree", "-z", "--full-tree", tip, "--", base], { operation: "list the action register" });
     const files = [];
+    const sources = new Map();
     for (const line of listing.split("\0").filter(Boolean)) {
       const match = /^100644 blob ([0-9a-f]{40,64})\t(.+)$/.exec(line);
       if (!match || match[2].slice(base.length).includes("/")) continue;
       const [, oid, path] = match;
-      files.push({ name: path.slice(base.length), read: () => runGitCommand(root, ["cat-file", "blob", oid], { operation: "read an action" }) });
+      files.push({ name: path.slice(base.length), read: async () => {
+        if (!actionSources.has(oid)) actionSources.set(oid, await runGitCommand(root, ["cat-file", "blob", oid], { operation: "read an action" }));
+        sources.set(oid, actionSources.get(oid));
+        return actionSources.get(oid);
+      } });
     }
     if (!files.length) return { exists: false, actions: [], problems: [] };
-    return parseActionFiles(files);
+    const parsed = await parseActionFiles(files);
+    actionSources = sources;
+    return parsed;
   }
 
   // Whether the sidebar links to Actions.
@@ -555,6 +568,22 @@ export function createActionRegister(input, options = {}) {
       const match = /^([0-9a-f]{40,64})\trefs\/pull\/([0-9]+)\/head$/.exec(line.trim());
       if (match && wanted.includes(Number(match[2]))) heads.set(Number(match[2]), match[1]);
     }
+    const at = Date.now();
+    for (const number of wanted) shownHeads.set(`${remote}\0${number}`, { head: heads.get(number) ?? null, at });
+    return heads;
+  }
+
+  // The heads to show on the page: those read in the last `refreshMs`, the rest
+  // asked of the remote, which is a network round trip.
+  async function shownPullRequestHeads(remote, numbers) {
+    const heads = new Map();
+    const missing = [];
+    for (const number of new Set(numbers)) {
+      const known = shownHeads.get(`${remote}\0${number}`);
+      if (known && Date.now() - known.at < refreshMs) { if (known.head) heads.set(number, known.head); }
+      else missing.push(number);
+    }
+    if (missing.length) for (const [number, head] of await pullRequestHeads(remote, missing)) heads.set(number, head);
     return heads;
   }
 
@@ -567,7 +596,7 @@ export function createActionRegister(input, options = {}) {
     let heads = new Map();
     if (numbers.length) {
       try {
-        heads = await pullRequestHeads(remote, numbers);
+        heads = await shownPullRequestHeads(remote, numbers);
       } catch {
         problems.push("The current versions of linked pull requests could not be read. Reload before approving.");
       }

@@ -12,6 +12,7 @@ import { runCli } from "../src/cli.js";
 import { signSession } from "../src/hosted-auth.js";
 import { serveWorkspace } from "../src/server.js";
 import { compareActionsByUrgency } from "../src/action-status.js";
+import { setGitCommandInterceptorForTests } from "../src/git.js";
 import { APP_SCRIPT, APP_STYLES } from "../src/web.js";
 import { loadWorkspace } from "../src/workspace.js";
 import { makeComprehensiveWorkspace } from "./fixtures.js";
@@ -852,6 +853,47 @@ test("with a register branch, the page reads actions from that branch, not the w
 
   const index = await fetch(url, { headers: { cookie: as(OWNER) } });
   assert.match(await index.text(), /href="[^"]*actions/, "the sidebar links to Actions");
+});
+
+test("reading the register again reads only changed action files and reuses pull request versions", async (context) => {
+  const { root } = await fixture(context);
+  await writeFile(join(root, "actions", "ACT-005.json"), json(action("ACT-005", { kind: "approval", links: ["https://github.com/example-org/program/pull/7"] })));
+  await git(root, ["switch", "-c", "actions"]);
+  await git(root, ["add", "actions"]);
+  await git(root, ["commit", "-m", "Register branch"]);
+  await git(root, ["push", "origin", "actions", `${await git(root, ["rev-parse", "HEAD"])}:refs/pull/7/head`]);
+  await git(root, ["switch", "main"]);
+  await git(root, ["reset", "--hard"]);
+  const register = createActionRegister(root, { registerBranch: "actions", refreshMs: 0, pullRequestRepository: "example-org/program" });
+  const commands = [];
+  context.after(setGitCommandInterceptorForTests(({ args, run }) => { commands.push(args[0]); return run(); }));
+  const count = (name) => commands.filter((command) => command === name).length;
+
+  const first = await register.view();
+  assert.equal(first.actions.length, 5);
+  assert.equal(count("cat-file"), 5, "each action file is read once");
+  assert.equal(count("ls-remote"), 1);
+  commands.length = 0;
+  await register.view();
+  assert.equal(count("cat-file"), 0, "unchanged action files are not read again");
+  assert.equal(count("ls-remote"), 1, "with no refresh interval, pull request versions are read again");
+
+  await git(root, ["switch", "actions"]);
+  await writeFile(join(root, "actions", "ACT-001.json"), json(action("ACT-001", { title: "Changed on the branch" })));
+  await git(root, ["commit", "-am", "Change one action"]);
+  await git(root, ["push", "origin", "actions"]);
+  await git(root, ["switch", "main"]);
+  commands.length = 0;
+  const changed = await register.view();
+  assert.equal(count("cat-file"), 1, "only the changed action file is read");
+  assert.equal(changed.actions.find(({ id }) => id === "ACT-001").title, "Changed on the branch");
+
+  const cached = createActionRegister(root, { registerBranch: "actions", refreshMs: 60_000, pullRequestRepository: "example-org/program" });
+  const head = (view) => view.actions.find(({ id }) => id === "ACT-005").pullRequests[0].headSha;
+  const shown = await cached.view();
+  commands.length = 0;
+  assert.equal(head(await cached.view()), head(shown));
+  assert.equal(count("ls-remote"), 0, "pull request versions are reused within the refresh interval");
 });
 
 test("a missing register branch shows no register", async (context) => {

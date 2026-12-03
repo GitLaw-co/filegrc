@@ -350,7 +350,8 @@ export function createFilegrcServer(input = process.cwd(), options = {}) {
               id: randomUUID(),
               calculator,
               commands: new Map(),
-              calculations: new WeakMap()
+              calculations: new WeakMap(),
+              sections: new Map()
             };
           }
           const loaded = verifiedGitCache.loaded;
@@ -1525,6 +1526,17 @@ async function loadStateSessionSection(session, section, serverOptions, programI
   const sharedVerification = verificationContext || {};
   let calculationEntry = session.promises.get(cacheKey);
   if (!calculationEntry) {
+    // A later page load at the same revision reuses what an earlier one calculated,
+    // when it is no older than a state session may itself be. The repository
+    // section reports live Git status, so only its validation is reused.
+    const shared = section === "repository" ? null : sharedStateCalculation(session, cacheKey);
+    if (shared) {
+      makeStateSessionCalculationRoom(session);
+      session.promises.set(cacheKey, shared);
+      calculationEntry = shared;
+    }
+  }
+  if (!calculationEntry) {
     makeStateSessionCalculationRoom(session);
     const dependencies = section === "workflow"
       ? Promise.all([
@@ -1544,7 +1556,7 @@ async function loadStateSessionSection(session, section, serverOptions, programI
       const audits = section === "workflow" ? results[3] : null;
       const [validation, repositorySnapshot] = section === "repository"
         ? await Promise.all([
-            measureTiming("state-validation", () => session.calculationCache.calculator.calculate(session.calculationCache.id, session.loaded, "validation", {}, deadlineAt)),
+            sharedStateValidation(session, deadlineAt),
             withCalculationCache(session.calculationCache.calculations, () => withGitCommandCache(session.gitCommandCache, () => getRepositorySnapshot(session.loaded.root)))
           ])
         : [repository?.validation, null];
@@ -1567,6 +1579,7 @@ async function loadStateSessionSection(session, section, serverOptions, programI
         : session.calculationCache.calculator.calculate(session.calculationCache.id, session.loaded, section, calculationOptions, deadlineAt));
     }).then((state) => {
       calculationEntry.completedAt = performance.now();
+      if (section !== "repository") session.calculationCache.sections?.set(cacheKey, calculationEntry);
       return state;
     }).catch((error) => {
       if (session.promises.get(cacheKey) === calculationEntry) session.promises.delete(cacheKey);
@@ -1600,6 +1613,31 @@ async function loadStateSessionSection(session, section, serverOptions, programI
     await verifyStateSessionSnapshot(session, Math.max(requestStartedAt, calculationEntry.completedAt || 0), deadlineAt);
   }
   return state;
+}
+
+function sharedStateCalculation(session, key) {
+  const entry = session.calculationCache.sections?.get(key);
+  if (!entry || entry.completedAt === null) return null;
+  if (performance.now() - entry.completedAt > STATE_SESSION_MAX_AGE_MS) {
+    session.calculationCache.sections.delete(key);
+    return null;
+  }
+  return entry;
+}
+
+function sharedStateValidation(session, deadlineAt) {
+  const cache = session.calculationCache;
+  const calculate = () => measureTiming("state-validation", () => cache.calculator.calculate(cache.id, session.loaded, "validation", {}, deadlineAt));
+  if (!cache.sections) return calculate();
+  const shared = sharedStateCalculation(session, "validation");
+  if (shared) return shared.promise;
+  const entry = { promise: null, completedAt: null, deadlineAt };
+  entry.promise = calculate().then((validation) => {
+    entry.completedAt = performance.now();
+    cache.sections.set("validation", entry);
+    return validation;
+  });
+  return entry.promise;
 }
 
 async function loadStateSessionResource(session, token, type, id, serverOptions, programId, includeWorkflow, includeHistory = true) {
