@@ -78,19 +78,25 @@ export function createAuditorView(input, options = {}) {
 
   return {
     async createLink(payload = {}) {
-      const tag = String(payload.tag || "");
+      // Without a tag the link freezes what the site shows now (the checked-out commit).
+      let tag = String(payload.tag || "");
       const auditId = String(payload.auditId || "");
       const hours = payload.hours ?? AUDITOR_LINK_DEFAULT_HOURS;
-      if (!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/.test(tag) || tag.includes("..")) throw new Error("A valid Git tag name is required.");
+      if (tag && (!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/.test(tag) || tag.includes(".."))) throw new Error("A valid Git tag name is required.");
       if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(auditId)) throw new Error("A valid Audit ID is required.");
       if (!Number.isInteger(hours) || hours < 1 || hours > AUDITOR_LINK_MAX_HOURS) {
         throw new Error(`Link hours must be a whole number from 1 through ${AUDITOR_LINK_MAX_HOURS}.`);
       }
       let commit;
-      try {
-        commit = await runGitCommand(root, ["rev-parse", "--verify", "--quiet", `refs/tags/${tag}^{commit}`]);
-      } catch {
-        throw new Error(`Tag "${tag}" was not found.`);
+      if (tag) {
+        try {
+          commit = await runGitCommand(root, ["rev-parse", "--verify", "--quiet", `refs/tags/${tag}^{commit}`]);
+        } catch {
+          throw new Error(`Tag "${tag}" was not found.`);
+        }
+      } else {
+        commit = await runGitCommand(root, ["rev-parse", "--verify", "HEAD^{commit}"]);
+        tag = `snapshot-${new Date(now()).toISOString().slice(0, 10)}`;
       }
       await packetFor(commit, auditId);
       const expires = now() + hours * HOUR_MS;
@@ -160,10 +166,10 @@ function renderAuditorView(packet, { tag, commit, evidenceLink, evidenceExpires 
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Auditor view · ${escapeHtml(tag)}</title>
 <style>body{font:15px/1.5 system-ui,sans-serif;margin:0 auto;max-width:960px;padding:24px;color:#1f2933}table{border-collapse:collapse;width:100%;display:block;overflow-x:auto}th,td{border-bottom:1px solid #d9dee3;padding:6px 8px;text-align:left;vertical-align:top}small{color:#52606d}section{margin-top:32px}</style></head>
 <body><header><p>FileGRC auditor view · read-only</p><h1>${escapeHtml(packet.audit?.title || "Audit")}</h1>
-<p>${escapeHtml(packet.workspace.organizationName)} · tag <code>${escapeHtml(tag)}</code> · commit <code>${escapeHtml(commit)}</code> · period ${escapeHtml(packet.period.start)} through ${escapeHtml(packet.period.end)}</p>
-<p>This view shows the records management committed at this tag, organised by control test. It lists the evidence management linked; it does not decide whether that evidence is sufficient or appropriate. The engagement team makes that judgment.</p>
+<p>${escapeHtml(packet.workspace.organizationName)} · version <code>${escapeHtml(tag)}</code> · commit <code>${escapeHtml(commit)}</code> · period ${escapeHtml(packet.period.start)} through ${escapeHtml(packet.period.end)}</p>
+<p>This view shows the records management committed at this version, organised by control test. It lists the evidence management linked; it does not decide whether that evidence is sufficient or appropriate. The engagement team makes that judgment.</p>
 <p>Evidence links on this page expire at ${escapeHtml(new Date(evidenceExpires).toISOString())}. Reload the page for new links while your auditor link is valid.</p></header>
-${controls || "<p>No control tests are recorded for this audit at this tag.</p>"}
+${controls || "<p>No control tests are recorded for this audit at this version.</p>"}
 ${untested.length ? `<section><h2>Controls without a control test</h2><ul>${untested.map((control) => `<li>${escapeHtml([control.code, control.title].filter(Boolean).join(" "))}</li>`).join("")}</ul></section>` : ""}
 </body></html>`;
 }

@@ -104,6 +104,24 @@ async function startServer(context, root) {
   return { base, advance: (ms) => { clock += ms; } };
 }
 
+test("without a tag the link freezes the commit the site shows now", async (context) => {
+  const root = await makeTaggedAuditWorkspace(context);
+  const { base } = await startServer(context, root);
+  const head = await git(root, ["rev-parse", "HEAD^{commit}"]);
+  const created = await fetch(`${base}/api/auditor-links`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ auditId: "audit-type-2", hours: 168 })
+  });
+  assert.equal(created.status, 201);
+  const link = await created.json();
+  assert.equal(link.commit, head);
+  assert.match(link.tag, /^snapshot-\d{4}-\d{2}-\d{2}$/);
+  const view = await fetch(link.url);
+  assert.equal(view.status, 200);
+  assert.match(await view.text(), /version <code>snapshot-/);
+});
+
 test("serves the control tests as of the audit tag with expiring evidence links", async (context) => {
   const root = await makeTaggedAuditWorkspace(context);
   const { base, advance } = await startServer(context, root);

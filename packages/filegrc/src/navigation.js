@@ -94,8 +94,7 @@ export const NAV_GROUPS = [
     icon: "clipboard",
     links: [
       { type: "audit", label: "Audits" },
-      { href: "#/audit-packet", label: "Audit packet", route: "audit-packet" },
-      { server: "auditorLinksHref", label: "Auditor links" }
+      { href: "#/audit-packet", label: "Audit packet", route: "audit-packet" }
     ],
     more: [
       { type: "audit-request", label: "Audit requests" },

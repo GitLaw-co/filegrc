@@ -225,7 +225,7 @@ export function renderAuditorLinksPage({ admin = null, link = null, values = {},
     : `<div class="page-intro"><div>
       <p class="kicker">${escapeHtml(admin?.email || "Admin")}</p>
       <h2>Issue an auditor link</h2>
-      <p>The link opens a read-only view of the Audit at the commit the Git tag names now. It expires after the hours you choose.</p>
+      <p>Auditor links are made on each Audit's page: open Audits and choose Share with auditor.</p>
     </div></div>
     ${error ? `<p class="panel dialog-error" role="alert">${escapeHtml(error)}</p>` : ""}
     ${link ? `<section class="panel" role="status"><p>Link for ${escapeHtml(link.tag)} / ${escapeHtml(link.auditId)}, expires ${escapeHtml(link.expiresAt)}:</p>
@@ -4199,6 +4199,74 @@ function openExternalReviewerGovernanceDialog() {
   form.elements.reviewerName.focus();
 }
 
+// Admins share an Audit with the auditor from the Audits pages. The link is
+// read-only, frozen at what the site shows now, and expires after the days chosen.
+function auditorLinkButtonHtml() {
+  return document.body.dataset.auditorLinksHref ? '<button class="button" type="button" data-auditor-link>Share with auditor</button>' : "";
+}
+
+function openAuditorLinkDialog(auditId = null) {
+  const audits = resourcesOfType("audit").map(({ record }) => record);
+  const preferred = audits.find((record) => record.id === auditId)
+    || audits.find((record) => !["complete", "cancelled"].includes(record.status))
+    || audits[0];
+  const dialog = document.createElement("dialog");
+  dialog.className = "commit-dialog auditor-link-dialog";
+  dialog.setAttribute("aria-labelledby", "auditor-link-dialog-title");
+  const auditField = auditId
+    ? '<input type="hidden" name="auditId" value="' + esc(auditId) + '"><p><strong>' + esc(preferred?.title || auditId) + '</strong></p>'
+    : '<label><span>Audit</span><select name="auditId" required>' + audits.map((record) => '<option value="' + esc(record.id) + '"' + (record.id === preferred?.id ? " selected" : "") + '>' + esc(record.title) + '</option>').join("") + '</select></label>';
+  dialog.innerHTML = '<form><div class="dialog-head"><div><p class="kicker">Share with auditor</p><h2 id="auditor-link-dialog-title">Create an auditor link</h2></div><button type="button" class="icon-button" aria-label="Close">×</button></div>' +
+    '<p>Anyone with the link can read this audit and its evidence, but not change anything. They see it as it is right now; later changes do not show up. The link stops working after the time you pick.</p>' +
+    auditField +
+    '<label><span>Link works for</span><select name="hours"><option value="24">1 day</option><option value="72">3 days</option><option value="168" selected>7 days</option></select></label>' +
+    '<div class="auditor-link-result" hidden><label><span>Send this link to the auditor</span><input type="text" readonly data-auditor-link-url></label><p class="packet-note" data-auditor-link-expiry></p></div>' +
+    '<div class="dialog-error" role="alert"></div>' +
+    '<div class="dialog-actions"><button type="button" class="button" data-auditor-link-cancel>Close</button><button type="submit" class="button primary">Create link</button></div></form>';
+  document.body.append(dialog);
+  dialog.showModal();
+  const form = dialog.querySelector("form");
+  const close = () => dialog.close();
+  dialog.querySelector(".icon-button").addEventListener("click", close);
+  dialog.querySelector("[data-auditor-link-cancel]").addEventListener("click", close);
+  dialog.addEventListener("close", () => dialog.remove());
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const submit = form.querySelector('button[type="submit"]');
+    const error = dialog.querySelector(".dialog-error");
+    error.textContent = "";
+    if (submit.dataset.copy) {
+      const input = dialog.querySelector("[data-auditor-link-url]");
+      input.select();
+      try { await navigator.clipboard.writeText(input.value); submit.textContent = "Copied"; } catch { submit.textContent = "Press ⌘C to copy"; }
+      return;
+    }
+    submit.disabled = true;
+    submit.textContent = "Creating…";
+    try {
+      const response = await fetch("/api/auditor-links", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ auditId: form.elements.auditId.value, hours: Number(form.elements.hours.value) })
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || "The link could not be created.");
+      dialog.querySelector("[data-auditor-link-url]").value = result.url;
+      dialog.querySelector("[data-auditor-link-expiry]").textContent = "Stops working " + new Date(result.expiresAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) + ".";
+      dialog.querySelector(".auditor-link-result").hidden = false;
+      form.elements.hours.disabled = true;
+      if (form.elements.auditId.tagName === "SELECT") form.elements.auditId.disabled = true;
+      submit.dataset.copy = "1";
+      submit.textContent = "Copy link";
+    } catch (failure) {
+      error.textContent = failure.message;
+      submit.textContent = "Create link";
+    } finally {
+      submit.disabled = false;
+    }
+  });
+}
+
 function openNextAuditCycleDialog(prior) {
   const priorEnd = coverageEnd(prior.coverage) || currentDate();
   const start = dateAfter(priorEnd);
@@ -4662,7 +4730,8 @@ function renderList(main, type, params = new URLSearchParams()) {
     ? '<button class="button" id="review-applicability">' + (hasStaleApplicability ? 'Reconfirm applicability' : 'Review applicability') + '</button>'
     : "";
   const guideTrigger = '<button class="guide-trigger" id="resource-guide-trigger" type="button" aria-label="About ' + esc(definition.pluralTitle) + '" aria-haspopup="dialog" aria-controls="resource-guide" aria-expanded="false"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8"></circle><path d="M7.8 7.5a2.4 2.4 0 1 1 3.25 2.25c-.7.31-1.05.72-1.05 1.5v.25M10 14.5v.1"></path></svg></button>';
-  const headerActions = suggestChangeButton() + applicabilityButton + createButton;
+  const auditorLinkButton = type === "audit" ? auditorLinkButtonHtml() : "";
+  const headerActions = suggestChangeButton() + auditorLinkButton + applicabilityButton + createButton;
   const listTools = headerActions ? '<div class="list-tools list-header-tools">' + headerActions + '</div>' : "";
   const filterBar = filterToolbar({
     type,
@@ -4748,6 +4817,7 @@ function renderList(main, type, params = new URLSearchParams()) {
     if (event.target.closest("[data-empty-suggest]")) openSuggestChangeDialog(type);
     if (event.target.closest("[data-load-workflow]")) loadStateSection("workflow");
   });
+  main.querySelector("[data-auditor-link]")?.addEventListener("click", () => openAuditorLinkDialog());
   main.querySelector("#review-applicability")?.addEventListener("click", () => openApplicabilityReviewDialog(type, entries));
   main.querySelector("[data-review-collection]")?.addEventListener("click", () => openCollectionReviewDialog(type));
   if (params.get("new") === "1" && !state.readOnly && !definition.singleton && resourceCreationAllowed(type)) {
@@ -5144,7 +5214,7 @@ function renderDetail(main, type, id, params = new URLSearchParams()) {
     ? '<a class="button" href="#/resources/' + encodeURIComponent(type) + '?review=1">' + (applicabilityStatus === "stale" ? "Reconfirm" : "Review") + ' applicability</a>'
     : "";
   const recordMenu = '<details class="record-overflow"><summary aria-label="More record actions" title="More record actions"><svg viewBox="0 0 18 4" aria-hidden="true"><circle cx="2" cy="2" r="2"></circle><circle cx="9" cy="2" r="2"></circle><circle cx="16" cy="2" r="2"></circle></svg></summary><div class="record-overflow-menu" aria-label="Record actions"><button type="button" data-record-modal="info">Record info</button><button type="button" data-record-modal="connections">Connections</button><button type="button" data-record-modal="history"' + (entry.historyLoaded === false ? ' disabled' : '') + '>File history' + (entry.historyLoaded === false ? ' (loading)' : '') + '</button>' + (mayDelete ? '<div class="record-overflow-separator"></div><button class="danger-text" type="button" data-delete-resource>Delete record</button>' : '') + '</div></details>';
-  main.innerHTML = '<div class="page"><div class="detail-head"><div><div class="breadcrumbs header-breadcrumbs"><a href="' + collectionHref + '">' + esc(collectionLabel) + '</a><span>/</span><span>' + esc(entry.record.title) + '</span></div><h2>' + esc(entry.nonmaterialView?.record.title || entry.record.title) + '</h2>' + recordHeadStatus(type, entry.record) + '</div><div class="actions">' + reportingRouteSetActions + periodImpactAction + ruleWithdrawalAction + ruleCorrectionAction + amendmentAction + retentionApplicationAction + auditCycleAction + auditPopulationCorrectionAction + (type === "audit" ? '<a class="button primary" href="#/audit-packet?auditId=' + encodeURIComponent(entry.record.id) + '">Audit Evidence &amp; Packet</a>' : "") + governanceActions + lifecycleActions + issueActions + applicabilityAction + addRecordContentAction + (!state.readOnly && !routeSetLocked && !withdrawnRuleLocked ? '<button class="button" id="edit-resource">Edit</button>' : "") + suggestChangeButton() + recordMenu + '</div></div>' + recordSummary(type, entry, params) + amendmentPanel + periodImpactPanel + ruleWithdrawalPanel + '<div class="detail-grid ' + (hasRecordBody ? "" : "detail-grid-structured") + (type === "control" ? " detail-control" : "") + '">' + detailMain + supportPanels + (hasStructuredMetadata ? recordFieldsPanel : "") + '</div></div>';
+  main.innerHTML = '<div class="page"><div class="detail-head"><div><div class="breadcrumbs header-breadcrumbs"><a href="' + collectionHref + '">' + esc(collectionLabel) + '</a><span>/</span><span>' + esc(entry.record.title) + '</span></div><h2>' + esc(entry.nonmaterialView?.record.title || entry.record.title) + '</h2>' + recordHeadStatus(type, entry.record) + '</div><div class="actions">' + reportingRouteSetActions + periodImpactAction + ruleWithdrawalAction + ruleCorrectionAction + amendmentAction + retentionApplicationAction + auditCycleAction + auditPopulationCorrectionAction + (type === "audit" ? '<a class="button primary" href="#/audit-packet?auditId=' + encodeURIComponent(entry.record.id) + '">Audit Evidence &amp; Packet</a>' : "") + (type === "audit" ? auditorLinkButtonHtml() : "") + governanceActions + lifecycleActions + issueActions + applicabilityAction + addRecordContentAction + (!state.readOnly && !routeSetLocked && !withdrawnRuleLocked ? '<button class="button" id="edit-resource">Edit</button>' : "") + suggestChangeButton() + recordMenu + '</div></div>' + recordSummary(type, entry, params) + amendmentPanel + periodImpactPanel + ruleWithdrawalPanel + '<div class="detail-grid ' + (hasRecordBody ? "" : "detail-grid-structured") + (type === "control" ? " detail-control" : "") + '">' + detailMain + supportPanels + (hasStructuredMetadata ? recordFieldsPanel : "") + '</div></div>';
   main.querySelectorAll("[data-completion-requirements]").forEach((button) => button.addEventListener("click", () => openCompletionRequirementsDialog(button.dataset.completionRequirements)));
   wireRecordTabs(main, type, id);
   main.querySelector("[data-review-period-impact]")?.addEventListener("click", () => openPeriodImpactReview(entry.record.id));
@@ -5187,6 +5257,7 @@ function renderDetail(main, type, id, params = new URLSearchParams()) {
   recordOverflowCleanup = stopOutsideDismissal;
   main.querySelector("[data-external-reviewer-governance]")?.addEventListener("click", openExternalReviewerGovernanceDialog);
   main.querySelector("[data-next-audit-cycle]")?.addEventListener("click", () => openNextAuditCycleDialog(entry.record));
+  main.querySelector("[data-auditor-link]")?.addEventListener("click", () => openAuditorLinkDialog(entry.record.id));
   main.querySelector("[data-correct-audit-population]")?.addEventListener("click", async () => {
     try {
       const scaffold = await fetchJson("/api/audit-population-corrections/scaffold", {
@@ -8271,6 +8342,9 @@ function formatValue(value, field, type, compact = false, record = null) {
     const href = safeExternalUrl(value.url);
     if (href) return '<a class="external-source" href="' + esc(href) + '" target="_blank" rel="noopener noreferrer"><span><strong>' + esc(value.title || "Official source") + '</strong><small>' + esc(href) + '</small></span><b aria-hidden="true">↗</b></a>';
   }
+  // Audit periods and other coverage values read as dates, not JSON.
+  if (typeof value === "object" && value.kind === "range" && value.startsOn) return esc(formatCalendarDate(value.startsOn) + " to " + (value.endsOn ? formatCalendarDate(value.endsOn) : "open"));
+  if (typeof value === "object" && value.kind === "as-of" && value.on) return esc("As of " + formatCalendarDate(value.on));
   if (typeof value === "object") return '<pre class="compact-json">' + esc(JSON.stringify(value, null, 2)) + '</pre>';
   if (typeof value === "boolean") return value ? "Yes" : "No";
   const reference = state.resources.find(({ record }) => record.id === value);
