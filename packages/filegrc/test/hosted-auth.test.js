@@ -225,10 +225,11 @@ test("a listed admin may issue auditor links and open the admin page; nothing el
   // An empty body passes the sign-in layer and fails auditor-link validation instead.
   const issued = await postAuditorLink(url, admin);
   assert.equal(issued.status, 400);
-  assert.match((await issued.json()).error, /Git tag/);
-  const page = await fetch(`${url}/auditor-links`, { headers: admin });
-  assert.equal(page.status, 200);
-  assert.match(await page.text(), /action="\/api\/auditor-links"/);
+  assert.match((await issued.json()).error, /Audit ID/);
+  // The old admin page now sends people to the Audits list, where links are made.
+  const page = await fetch(`${url}/auditor-links`, { headers: admin, redirect: "manual" });
+  assert.equal(page.status, 302);
+  assert.equal(page.headers.get("location"), "/#/resources/audit");
   const form = await fetch(`${url}/api/auditor-links`, {
     method: "POST",
     headers: { ...admin, "content-type": "application/x-www-form-urlencoded" },

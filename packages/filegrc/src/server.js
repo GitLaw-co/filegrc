@@ -224,7 +224,9 @@ export function createFilegrcServer(input = process.cwd(), options = {}) {
         if (!admin || request.method !== "GET") {
           return text(response, 403, renderAuditorLinksPage({ denied: true }), "text/html; charset=utf-8");
         }
-        return text(response, 200, renderAuditorLinksPage({ admin }), "text/html; charset=utf-8");
+        // Links are made on the Audits pages now; old bookmarks land there.
+        response.writeHead(302, { location: "/#/resources/audit" });
+        return response.end();
       }
       if (request.method === "GET" && url.pathname === `${SUGGESTIONS_PATH}/guide`) {
         const custom = (await helpPages(helpRoot)).find(({ slug }) => `${slug}.md` === SUGGESTION_GUIDE_FILE);

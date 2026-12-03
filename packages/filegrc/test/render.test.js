@@ -1622,7 +1622,7 @@ test("aligns list and record page headers", () => {
 
 test("keeps page actions in the header and list filters in one toolbar line below it", () => {
   const listSource = APP_SCRIPT.slice(APP_SCRIPT.indexOf("function renderList"), APP_SCRIPT.indexOf("function renderDetail"));
-  assert.match(listSource, /const headerActions = suggestChangeButton\(\) \+ applicabilityButton \+ createButton;/);
+  assert.match(listSource, /const headerActions = suggestChangeButton\(\) \+ auditorLinkButton \+ applicabilityButton \+ createButton;/);
   assert.match(listSource, /const listTools = headerActions \? '<div class="list-tools list-header-tools">' \+ headerActions \+ '<\/div>' : "";/);
   assert.match(listSource, /\+ listTools \+ '<\/div>' \+ filterBar \+ resourceGuide\(type, relatedGuidance\)/);
   assert.doesNotMatch(listSource, /<option value="">Any /);
@@ -1866,6 +1866,17 @@ test("ships local timestamp formatting while preserving calendar dates", () => {
   assert.match(APP_SCRIPT, /function formatLocalDateTime/);
   assert.match(APP_SCRIPT, /timeZoneName: "short"/);
   assert.doesNotMatch(APP_SCRIPT, /function shortDate/);
+});
+
+test("shows audit periods as dates and lets admins share an Audit from its pages", () => {
+  const format = APP_SCRIPT.slice(APP_SCRIPT.indexOf("function formatValue"), APP_SCRIPT.indexOf("function formatValue") + 6000);
+  assert.ok(format.indexOf('value.kind === "range"') < format.indexOf("compact-json"));
+  assert.match(format, /formatCalendarDate\(value\.startsOn\) \+ " to "/);
+  assert.match(APP_SCRIPT, /data-auditor-link>Share with auditor</);
+  assert.match(APP_SCRIPT, /document\.body\.dataset\.auditorLinksHref \?/);
+  const dialog = APP_SCRIPT.slice(APP_SCRIPT.indexOf("function openAuditorLinkDialog"), APP_SCRIPT.indexOf("function openNextAuditCycleDialog"));
+  assert.doesNotMatch(dialog, /name="tag"/);
+  assert.match(dialog, /<option value="168" selected>7 days</);
 });
 
 test("keeps concise Step-page summaries separate from detailed resource guides", () => {
