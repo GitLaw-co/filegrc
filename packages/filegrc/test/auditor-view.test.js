@@ -8,7 +8,7 @@ import test from "node:test";
 import { promisify } from "node:util";
 import { createResources, loadWorkspace, migrateModel } from "../src/index.js";
 import { signSession } from "../src/hosted-auth.js";
-import { auditorLinkSecretFromEnv } from "../src/auditor-view.js";
+import { auditorLinkSecretFromEnv, createAuditorView } from "../src/auditor-view.js";
 import { createFilegrcServer } from "../src/server.js";
 import { makeWorkspace } from "./helpers.js";
 
@@ -120,6 +120,18 @@ test("without a tag the link freezes the commit the site shows now", async (cont
   const view = await fetch(link.url);
   assert.equal(view.status, 200);
   assert.match(await view.text(), /version <code>snapshot-/);
+});
+
+test("issues the link without building the auditor page and refuses an unknown audit", async (context) => {
+  const root = await makeTaggedAuditWorkspace(context);
+  const view = createAuditorView(root);
+  context.after(() => view.close());
+  const link = await view.createLink({ auditId: "audit-type-2" });
+  assert.match(link.url, /^\/auditor\/snapshot-/);
+  // The page may still be building in the background; the first visit waits for it.
+  assert.equal((await view.respond(new URL(link.url, "http://auditor.test"))).status, 200);
+  await assert.rejects(view.createLink({ auditId: "audit-missing" }), /Audit "audit-missing" was not found/);
+  await assert.rejects(view.createLink({ auditId: "control-access-review" }), /was not found/);
 });
 
 test("serves the control tests as of the audit tag with expiring evidence links", async (context) => {

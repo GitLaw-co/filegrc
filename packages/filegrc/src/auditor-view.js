@@ -98,7 +98,16 @@ export function createAuditorView(input, options = {}) {
         commit = await runGitCommand(root, ["rev-parse", "--verify", "HEAD^{commit}"]);
         tag = `snapshot-${new Date(now()).toISOString().slice(0, 10)}`;
       }
-      await packetFor(commit, auditId);
+      const audit = getFileBufferAtRevision(root, commit, `data/audits/${auditId}.json`);
+      let auditType = null;
+      try { auditType = audit && JSON.parse(audit.toString("utf8")).type; } catch { /* not a valid record */ }
+      if (auditType !== "audit") throw new Error(`Audit "${auditId}" was not found.`);
+      // Building the auditor's page copies the repository and takes tens of seconds,
+      // so it runs in the background and the link comes back at once. The auditor's
+      // first visit waits for it only if it is still running.
+      packetFor(commit, auditId).catch((error) => {
+        console.error(`[filegrc] auditor page for ${auditId} at ${commit} failed: ${error.message}`);
+      });
       const expires = now() + hours * HOUR_MS;
       return {
         tag, commit, auditId, expiresAt: new Date(expires).toISOString(),
