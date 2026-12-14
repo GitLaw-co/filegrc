@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -41,7 +41,7 @@ async function stubTokenEndpoint(context) {
   return { url: `http://127.0.0.1:${server.address().port}/token`, requests };
 }
 
-async function fixture(context, hosted = true, adminEmails = undefined) {
+async function fixture(context, hosted = true, adminEmails = undefined, serve = {}) {
   const root = await mkdtemp(join(tmpdir(), "filegrc-hosted-auth-"));
   await makeWorkspace(root);
   await initializeGitWorkspace(root);
@@ -49,6 +49,7 @@ async function fixture(context, hosted = true, adminEmails = undefined) {
   const running = await serveWorkspace(root, {
     port: 0,
     env: {},
+    ...serve,
     hostedAuth: hosted ? {
       clientId: CLIENT_ID,
       clientSecret: "test-client-secret",
@@ -217,6 +218,20 @@ test("FILEGRC_ADMIN_EMAILS is optional and passed through only when set", () => 
   assert.equal(hostedAuthFromEnv({ ...HOSTED_ENV, FILEGRC_ADMIN_EMAILS: " " }).adminEmails, undefined);
   assert.equal(hostedAuthFromEnv({ ...HOSTED_ENV, FILEGRC_ADMIN_EMAILS: "a@example.com, b@example.com" }).adminEmails, "a@example.com, b@example.com");
   assert.equal(hostedAuthFromEnv({ FILEGRC_ADMIN_EMAILS: "a@example.com" }), null);
+});
+
+test("an admin whose Person is deactivated stops being an admin without a restart", async (context) => {
+  const { url, root } = await fixture(context, true, "security@example.com", { workspaceTokenReuseMs: 0 });
+  const admin = await sessionFor(url, "security@example.com");
+  assert.equal((await postAuditorLink(url, admin)).status, 400, "an admin reaches auditor-link validation");
+  assert.equal((await postAuditorLink(url, admin)).status, 400, "and again from the workspace as last read");
+  const people = join(root, "data", "people");
+  for (const name of await readdir(people)) {
+    const record = JSON.parse(await readFile(join(people, name), "utf8"));
+    if (record.email !== "security@example.com") continue;
+    await writeFile(join(people, name), `${JSON.stringify({ ...record, status: "inactive" }, null, 2)}\n`);
+  }
+  assert.equal((await postAuditorLink(url, admin)).status, 403);
 });
 
 test("a listed admin may issue auditor links and open the admin page; nothing else opens up", async (context) => {

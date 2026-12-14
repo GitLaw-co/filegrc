@@ -60,6 +60,45 @@ test("the cache returns the last value until a workspace file changes", async (c
   assert.equal(computed, 4);
 });
 
+test("the sync marker a hosted loop touches does not change the token", async (context) => {
+  const root = await gitWorkspace(context);
+  const before = await workspaceChangeToken(root);
+  await writeFile(join(root, ".git", "filegrc-synced"), "");
+  assert.equal(await workspaceChangeToken(root), before);
+  await utimes(join(root, ".git", "filegrc-synced"), new Date(), new Date(Date.now() + 60_000));
+  assert.equal(await workspaceChangeToken(root), before);
+});
+
+test("with a reuse time, lookups share one look at the files and still pick up a change after it", async (context) => {
+  const root = await gitWorkspace(context);
+  const cache = createWorkspaceSnapshotCache({ reuseMs: 150 });
+  let computed = 0;
+  const read = () => cache.get(root, "owner", async () => {
+    computed += 1;
+    return JSON.parse(await readFile(personPath(root), "utf8")).title;
+  });
+  assert.equal(await read(), "Program Owner");
+  await renameOwner(root, "Renamed Owner");
+  assert.equal(await read(), "Program Owner", "inside the reuse time the last look at the files stands");
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal(await read(), "Renamed Owner");
+  assert.equal(computed, 2);
+
+  // clear() forgets the remembered look, so a write through the server shows at once.
+  await renameOwner(root, "Owner Again");
+  cache.clear();
+  assert.equal(await read(), "Owner Again");
+
+  // A value computed while a file changed is not kept, reuse time or not.
+  let changedDuring = false;
+  const racing = () => cache.get(root, "racing", async () => {
+    const title = JSON.parse(await readFile(personPath(root), "utf8")).title;
+    if (!changedDuring) { changedDuring = true; await renameOwner(root, "Changed During"); }
+    return title;
+  });
+  assert.equal(await racing(), "Changed During");
+});
+
 test("the change token follows commits and the upstream, not other remote branches", async (context) => {
   const root = await gitWorkspace(context);
   const base = (await git(root, ["rev-parse", "HEAD"])).stdout.trim();

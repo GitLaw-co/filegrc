@@ -12,11 +12,13 @@ import { resolveWorkspaceRoot } from "./paths.js";
 // - every file and directory in the repository's working tree, by size, mode,
 //   inode and nanosecond times (`.git` and `node_modules` are left out);
 // - Git's HEAD, the checked-out branch and its upstream, the index content, packed refs,
-//   configuration, attributes, shallow file, operation markers and the
-//   `filegrc-synced` marker written after a hosted sync;
+//   configuration, attributes, shallow file and operation markers;
 // - the synchronization state this process holds in memory.
 // Remote-tracking refs of other branches (the action register, saved decisions)
 // are left out: fetching them changes neither the workspace nor its Git state.
+// So is the `filegrc-synced` marker a hosted sync loop touches every few minutes:
+// a sync that brought anything in moved the branch and its files, which the token
+// already covers, and the site status line reads the marker's time itself.
 export async function workspaceChangeToken(input) {
   const root = resolveWorkspaceRoot(input);
   const hash = createHash("sha256");
@@ -33,21 +35,34 @@ export async function workspaceChangeToken(input) {
 // was the same before and after it was computed, so a change made during the
 // computation is never hidden. An unstable value is computed again, up to
 // `attempts` times; after that the last one is returned, or `unstable()` is thrown.
-export function createWorkspaceSnapshotCache() {
+//
+// `reuseMs` lets a lookup trust a token read up to that long ago, so the many
+// reads of one page load walk the files once. A change made outside the server
+// then shows up to `reuseMs` later; `clear()` drops the remembered token, and the
+// check after a computation always reads a new one. It is 0 (off) by default.
+export function createWorkspaceSnapshotCache({ reuseMs = 0 } = {}) {
   const entries = new Map();
   let generation = 0;
+  let lastToken = null;
+  async function currentToken(root, { reuse = false } = {}) {
+    if (reuse && reuseMs > 0 && lastToken?.root === root && performance.now() - lastToken.at < reuseMs) return lastToken.token;
+    const startGeneration = generation;
+    const token = await workspaceChangeToken(root);
+    if (startGeneration === generation) lastToken = { root, token, at: performance.now() };
+    return token;
+  }
   return {
     async get(input, key, compute, { attempts = 3, unstable = null } = {}) {
       const root = resolveWorkspaceRoot(input);
       const id = `${root}\0${key}`;
-      let before = await workspaceChangeToken(root);
+      let before = await currentToken(root, { reuse: true });
       const known = entries.get(id);
       if (known && known.token === before) return known.value;
       let value;
       for (let attempt = 0; attempt < attempts; attempt += 1) {
         const startGeneration = generation;
         value = await compute();
-        const after = await workspaceChangeToken(root);
+        const after = await currentToken(root);
         if (after === before && startGeneration === generation) {
           entries.set(id, { token: after, value });
           return value;
@@ -60,6 +75,7 @@ export function createWorkspaceSnapshotCache() {
     },
     clear() {
       generation += 1;
+      lastToken = null;
       entries.clear();
     }
   };
@@ -134,7 +150,7 @@ function hashGitState({ gitDirectory, commonDirectory }, hash) {
   // uses its content. Staging a change still changes it.
   hash.update(`index\0${indexDigest(join(gitDirectory, "index"))}\0`);
   for (const name of ["MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD", "sequencer",
-    "REVERT_HEAD", "BISECT_START", "shallow", "filegrc-synced", "config.worktree", "info/attributes"]) {
+    "REVERT_HEAD", "BISECT_START", "shallow", "config.worktree", "info/attributes"]) {
     hashEntry(join(gitDirectory, name), `git:${name}`, hash);
   }
   for (const name of ["config", "packed-refs", "shallow", "info/attributes"]) {

@@ -896,6 +896,57 @@ test("reading the register again reads only changed action files and reuses pull
   assert.equal(count("ls-remote"), 0, "pull request versions are reused within the refresh interval");
 });
 
+test("a summary view shows the register as last fetched and does not wait for the remote", async (context) => {
+  const { root } = await fixture(context);
+  await writeFile(join(root, "actions", "ACT-005.json"), json(action("ACT-005", { kind: "approval", links: ["https://github.com/example-org/program/pull/7"] })));
+  await git(root, ["switch", "-c", "actions"]);
+  await git(root, ["add", "actions"]);
+  await git(root, ["commit", "-m", "Register branch"]);
+  await git(root, ["push", "origin", "actions", `${await git(root, ["rev-parse", "HEAD"])}:refs/pull/7/head`]);
+  await git(root, ["switch", "main"]);
+  await git(root, ["reset", "--hard"]);
+  const register = createActionRegister(root, { registerBranch: "actions", refreshMs: 0, pullRequestRepository: "example-org/program" });
+  let network = [];
+  let release = null;
+  context.after(setGitCommandInterceptorForTests(async ({ args, run }) => {
+    if (["fetch", "ls-remote"].includes(args[0])) {
+      network.push(args[0]);
+      if (release) await release;
+    }
+    return run();
+  }));
+
+  // Nothing fetched yet: the first summary view has to wait for the fetch.
+  const first = await register.view({ wait: false });
+  assert.equal(first.actions.length, 5);
+  assert.ok(network.includes("fetch"));
+
+  await git(root, ["switch", "actions"]);
+  await writeFile(join(root, "actions", "ACT-001.json"), json(action("ACT-001", { title: "Changed on the branch" })));
+  await git(root, ["commit", "-am", "Change one action"]);
+  const fetchedTip = await git(root, ["rev-parse", "refs/remotes/origin/actions"]);
+  await git(root, ["push", "origin", "actions"]);
+  // The push came from this checkout and moved its tracking ref; put it back, as
+  // if the change had been pushed from somewhere else.
+  await git(root, ["update-ref", "refs/remotes/origin/actions", fetchedTip]);
+  await git(root, ["switch", "main"]);
+
+  // The remote does not answer; the summary view returns anyway, with the register as last fetched.
+  let open;
+  release = new Promise((resolve) => { open = resolve; });
+  network = [];
+  const shown = await register.view({ wait: false });
+  assert.equal(shown.actions.find(({ id }) => id === "ACT-001").title, "Question ACT-001");
+  assert.equal(shown.actions.find(({ id }) => id === "ACT-005").pullRequests, undefined, "no pull request versions are read");
+  assert.deepEqual(network, ["fetch"], "the fetch that was due runs in the background");
+  open();
+  release = null;
+
+  // The Actions page still waits for the fetch, and the summary view then shows what it brought.
+  assert.equal((await register.view()).actions.find(({ id }) => id === "ACT-001").title, "Changed on the branch");
+  assert.equal((await register.view({ wait: false })).actions.find(({ id }) => id === "ACT-001").title, "Changed on the branch");
+});
+
 test("a missing register branch shows no register", async (context) => {
   const { page } = await fixture(context, { serve: { actionRegisterBranch: "actions", actionRefreshMs: 0 } });
   const shown = await page(OWNER);

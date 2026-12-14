@@ -32,7 +32,10 @@ export function hostedAuthFromEnv(env = process.env) {
   return adminEmails ? { ...values, adminEmails } : values;
 }
 
-export function createHostedAuth(input, config) {
+// `readWorkspace` reads the workspace for the admin check, which runs on most page
+// loads; the server passes a read that is reused while no file changed. Sign-in
+// always reads the files afresh.
+export function createHostedAuth(input, config, { readWorkspace = () => loadWorkspace(input) } = {}) {
   const allowedDomain = String(config.allowedDomain).trim().toLowerCase().replace(/^@/, "");
   if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(allowedDomain)) throw new Error("The allowed email domain must be a domain such as example.com.");
   if (String(config.sessionSecret).length < MIN_SESSION_SECRET_LENGTH) {
@@ -124,13 +127,14 @@ export function createHostedAuth(input, config) {
     return false;
   }
 
-  // The signed-in admin, or null. Checked on every request against the current
-  // workspace, so deactivating the Person or editing the list takes effect at once.
+  // The signed-in admin, or null. Checked on every request against the workspace
+  // as `readWorkspace` returns it, so deactivating the Person takes effect as soon
+  // as the changed file is in the checkout.
   async function admin(request) {
     if (!adminEmails.size) return null;
     const session = verifySession(readCookie(request, SESSION_COOKIE), secret);
     if (!session) return null;
-    const person = (await loadWorkspace(input)).resources.find((record) => (
+    const person = (await readWorkspace()).resources.find((record) => (
       record.type === "person" && record.id === session.personId && record.status === "active"
     ));
     const email = String(person?.email ?? "").trim().toLowerCase();

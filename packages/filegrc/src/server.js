@@ -110,6 +110,7 @@ const RESOURCE_DETAIL_GIT_DEADLINE_MS = 10_000;
 const STATE_CALCULATION_DEADLINE_MS = 120_000;
 const STATE_RESPONSE_WAIT_MS = 1_000;
 const STATE_PENDING = Symbol("pending state calculation");
+const HOSTED_WORKSPACE_TOKEN_REUSE_MS = 1_000;
 const AUDITOR_LINKS_PATH = "/auditor-links";
 const ACTIONS_PATH = "/actions";
 const SUGGESTIONS_PATH = "/api/suggestions";
@@ -132,7 +133,11 @@ export function createFilegrcServer(input = process.cwd(), options = {}) {
   const fileDigestCache = new Map();
   // The workspace fingerprint and Git state signature, kept while nothing they
   // read has changed. Every state mutation clears it.
-  const workspaceSnapshots = createWorkspaceSnapshotCache();
+  // A hosted site changes only through its sync loop and its own writes, so the
+  // reads of one page load share one look at the files.
+  const workspaceSnapshots = createWorkspaceSnapshotCache({
+    reuseMs: options.hostedAuth ? options.workspaceTokenReuseMs ?? HOSTED_WORKSPACE_TOKEN_REUSE_MS : 0
+  });
   // The workspace as last read, for pages that only look records up. A read
   // that changes records goes through loadWorkspace itself.
   const cachedWorkspace = () => workspaceSnapshots.get(input, "workspace", () => loadWorkspace(input));
@@ -142,7 +147,7 @@ export function createFilegrcServer(input = process.cwd(), options = {}) {
   let activeStateMutations = 0;
   let stateMutationWaiters = [];
   const calculator = createStateCalculator();
-  const hostedAuth = options.hostedAuth ? createHostedAuth(input, options.hostedAuth) : null;
+  const hostedAuth = options.hostedAuth ? createHostedAuth(input, options.hostedAuth, { readWorkspace: cachedWorkspace }) : null;
   const helpRoot = join(resolveWorkspaceRoot(input), "faq");
   const auditorView = createAuditorView(input, { secret: options.auditorSecret, now: options.now });
   const actionRegister = createActionRegister(input, { decisionsBranch: options.actionDecisionsBranch, registerBranch: options.actionRegisterBranch, refreshMs: options.actionRefreshMs, pullRequestRepository: options.actionPullRequestRepository, loadWorkspace: cachedWorkspace });
@@ -280,12 +285,12 @@ export function createFilegrcServer(input = process.cwd(), options = {}) {
       // What the agent behind the action register did and is doing. It reads the
       // register through the same view as the Actions page, so it shares its refresh.
       if (request.method === "GET" && url.pathname === AGENT_ACTIVITY_PATH) {
-        const view = await actionRegister.view();
+        const view = await actionRegister.view({ wait: false });
         const now = (options.now ?? Date.now)();
         return json(response, 200, { now, exists: view.exists, entries: view.activity ?? [], ...agentActivityView(view, now), doneTodayLimit: AGENT_DONE_TODAY_LIMIT });
       }
       if (request.method === "GET" && url.pathname === ACTION_SUMMARY_PATH) {
-        const view = await actionRegister.view();
+        const view = await actionRegister.view({ wait: false });
         const summary = view.exists ? summarizeActions(view.actions, { viewerPersonId: actionPersonId || null, limit: 8, today: new Date((options.now ?? Date.now)()).toISOString().slice(0, 10) }) : null;
         const people = new Map((view.people ?? []).map((person) => [person.id, person.title]));
         if (summary) for (const item of summary.items) item.ownerName = people.get(item.ownerId) || item.ownerId || null;
@@ -1432,7 +1437,8 @@ export async function serveWorkspace(input = process.cwd(), options = {}) {
     backgroundPushDelayMs: options.backgroundPushDelayMs,
     stateSectionDeadlineMs: options.stateSectionDeadlineMs,
     resourceDetailDeadlineMs: options.resourceDetailDeadlineMs,
-    stateResponseWaitMs: options.stateResponseWaitMs
+    stateResponseWaitMs: options.stateResponseWaitMs,
+    workspaceTokenReuseMs: options.workspaceTokenReuseMs
   });
   let usedFallbackPort = false;
   try {

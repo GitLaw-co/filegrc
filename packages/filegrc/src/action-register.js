@@ -446,6 +446,8 @@ export function createActionRegister(input, options = {}) {
   // Action files by blob id. A blob id names its content, so an entry never goes
   // stale; only the files of the register as last listed are kept.
   let actionSources = new Map();
+  let registerListing = null;
+  let workspacePrefix = null;
   // The pull request heads the page last showed, read again every `refreshMs`.
   // An Approve always checks the current heads itself, and stores what it saw here.
   const shownHeads = new Map();
@@ -532,7 +534,11 @@ export function createActionRegister(input, options = {}) {
     }).catch(() => "");
     if (!tip) return { exists: false, actions: [], problems: [`The action register branch "${registerBranch}" was not found.`] };
     const base = `${await prefix()}${ACTION_DIRECTORY}/`;
-    const listing = await runGitCommand(root, ["ls-tree", "-z", "--full-tree", tip, "--", base], { operation: "list the action register" });
+    // A commit names its tree, so the listing of one tip never changes.
+    if (registerListing?.tip !== tip || registerListing.base !== base) {
+      registerListing = { tip, base, listing: await runGitCommand(root, ["ls-tree", "-z", "--full-tree", tip, "--", base], { operation: "list the action register" }) };
+    }
+    const { listing } = registerListing;
     const files = [];
     const sources = new Map();
     for (const line of listing.split("\0").filter(Boolean)) {
@@ -647,8 +653,10 @@ export function createActionRegister(input, options = {}) {
     }
   }
 
+  // Where the workspace sits inside its repository; fixed while the server runs.
   async function prefix() {
-    return runGitCommand(root, ["rev-parse", "--show-prefix"], { operation: "locate the workspace in its repository" });
+    workspacePrefix ??= await runGitCommand(root, ["rev-parse", "--show-prefix"], { operation: "locate the workspace in its repository" });
+    return workspacePrefix;
   }
 
   async function readDecisions(trackingRef) {
@@ -708,7 +716,11 @@ export function createActionRegister(input, options = {}) {
   }
 
   // The register with pending decisions applied; a failed fetch keeps the last known decisions.
-  async function view() {
+  // `wait: false` is for pages that only summarize the register: once this process
+  // has fetched it, they get the register as last fetched, without pull request
+  // versions, and the fetch that is due runs on in the background. A decision
+  // saved here is in that state at once, because saving moves the local ref.
+  async function view({ wait = true } = {}) {
     if (!registerBranch) {
       const local = await loadActionRegister(root);
       if (!local.exists) return { ...local, decisions: [] };
@@ -717,7 +729,11 @@ export function createActionRegister(input, options = {}) {
     // Ask the remote for the linked pull requests' heads while the branch fetch
     // runs, so the two network round trips overlap. A pull request first linked
     // by the fetched register is asked for afterwards.
-    const [fresh, prefetched] = await Promise.all([refresh(remote, trackingRef), prefetchPullRequestHeads(remote)]);
+    const lastFetched = wait === false && lastFetchOkAt > 0;
+    let fresh = !lastFetchFailed;
+    let prefetched = new Map();
+    if (lastFetched) void refresh(remote, trackingRef);
+    else [fresh, prefetched] = await Promise.all([refresh(remote, trackingRef), prefetchPullRequestHeads(remote)]);
     const register = await loadRegister(remote);
     if (!register.exists) return { ...register, decisions: [] };
     const problems = [...register.problems];
@@ -731,7 +747,7 @@ export function createActionRegister(input, options = {}) {
     const reviews = applyPendingReviews(applyPendingDecisions(register.actions, decisions), register.pending);
     const waiting = resolveWaitingOn(reviews.actions);
     problems.push(...reviews.problems, ...waiting.problems);
-    const actions = await withPullRequests(waiting.actions, remote, problems, prefetched);
+    const actions = lastFetched ? waiting.actions : await withPullRequests(waiting.actions, remote, problems, prefetched);
     return { exists: true, actions, problems, decisions, people, activity: register.activity ?? [], hasActivity: register.hasActivity === true };
   }
 
