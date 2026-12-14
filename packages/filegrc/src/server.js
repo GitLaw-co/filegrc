@@ -313,7 +313,7 @@ export function createFilegrcServer(input = process.cwd(), options = {}) {
         return await actions(actionRegister, request, response, url, viewer, observationPeriodStart((await cachedWorkspace()).resources), options.now ?? Date.now);
       }
       if (attestingPersonId && ["GET", "POST"].includes(request.method)) {
-        return await acknowledgements(input, request, response, url, attestingPersonId, requestOptions, actionRegister);
+        return await acknowledgements(input, request, response, url, attestingPersonId, requestOptions, actionRegister, cachedWorkspace);
       }
       if (request.method === "GET" && url.pathname === "/api/state") {
         if (timingEnabled()) {
@@ -1105,9 +1105,11 @@ export function createFilegrcServer(input = process.cwd(), options = {}) {
 // Unless the workspace is in trunk mode, where the server commits and pushes the
 // authoritative branch itself, the Attestation is saved on the action decisions
 // branch instead, for a reviewed change to add, and counts as done meanwhile.
-async function acknowledgements(input, request, response, url, personId, requestOptions, register) {
+// `readWorkspace` serves the page, which only looks records up; saving an
+// acknowledgement reads the files itself.
+async function acknowledgements(input, request, response, url, personId, requestOptions, register, readWorkspace = () => loadWorkspace(input)) {
   let fragment = url.searchParams.has("fragment");
-  const initial = await loadWorkspace(input);
+  const initial = await readWorkspace();
   const renderer = initial.resources.find(({ type, id }) => type === "renderer-settings" && id === "renderer-settings");
   const aside = renderer?.repositoryMode !== "trunk";
   const attestationDirectory = `data/${initial.model.resources.attestation?.collection || "attestations"}`;
@@ -1117,7 +1119,7 @@ async function acknowledgements(input, request, response, url, personId, request
     : [];
   const pendingSubjects = async () => new Set((await savedAttestations()).flatMap((record) => record.subjectResourceIds ?? []));
   const page = async (status, extra = {}) => {
-    const loaded = await loadWorkspace(input);
+    const loaded = await readWorkspace();
     const saved = await savedAttestations();
     const pending = new Set(saved.flatMap((record) => record.subjectResourceIds ?? []));
     const owed = (await listOwedAttestations(loaded, personId)).filter(({ subjectId }) => !pending.has(subjectId));
