@@ -26,7 +26,7 @@ import {
 } from "./collection-revision.js";
 import { isSafeGitName } from "./git-name.js";
 import { getDataRecordHistoryIndex, getFileAtRevision, getFileBufferAtRevision, getFileObjectIdAtRevision, getFilePathAtRevision, getGitSummary, getWorkingFileObjectId, hasGitRevision, isDataHistoryAncestor } from "./git.js";
-import { isCanonicalDataPath, resolveDataPath } from "./paths.js";
+import { createDataPathResolver, isCanonicalDataPath, resolveDataPath } from "./paths.js";
 import {
   addCalendarDays,
   calendarOccurrenceIndex,
@@ -1662,6 +1662,7 @@ export async function fingerprintWorkspace(input = process.cwd(), options = {}) 
   hash.update(`hosted-automation\0${JSON.stringify(loaded.hostedAutomationConnection)}\0`);
   const sourceEntries = loaded.sourceEntries || loaded.entries;
   const fingerprintBudget = { uncachedBytes: 0 };
+  const resolvePath = createDataPathResolver(loaded.root);
   for (const entry of [...sourceEntries].sort((a, b) => a.relativePath.localeCompare(b.relativePath))) {
     hash.update(`record\0${entry.relativePath}\0${entry.source.length}\0${entry.source}`);
   }
@@ -1670,7 +1671,7 @@ export async function fingerprintWorkspace(input = process.cwd(), options = {}) 
     if (!definition) continue;
     for (const item of markdownEntries(loaded.model, entry.record).sort((a, b) => a.path.localeCompare(b.path))) {
       try {
-        const resolvedPath = resolveDataPath(loaded.root, item.path);
+        const resolvedPath = resolvePath(item.path);
         const file = await stat(resolvedPath);
         if (!file.isFile()) throw new Error("Markdown path is not a file.");
         const content = await fingerprintFileContent(resolvedPath, file, options, fingerprintBudget);
@@ -1687,7 +1688,7 @@ export async function fingerprintWorkspace(input = process.cwd(), options = {}) 
       const paths = Array.isArray(value) ? value : value === undefined || value === null ? [] : [value];
       for (const path of [...paths].sort()) {
         try {
-          const resolvedPath = resolveDataPath(loaded.root, path);
+          const resolvedPath = resolvePath(path);
           const file = await stat(resolvedPath);
           if (file.isFile()) {
             const identity = `${file.dev}:${file.ino}:${file.mode}:${file.size}:${file.mtimeMs}:${file.ctimeMs}`;

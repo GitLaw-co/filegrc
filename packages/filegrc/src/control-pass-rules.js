@@ -110,6 +110,7 @@ export function createControlPassRules(input, options = {}) {
   const file = join(root, CONTROL_STATUS_FILE);
   const register = options.actionRegister ?? null;
   const now = options.now ?? Date.now;
+  const readWorkspace = options.loadWorkspace ?? (() => loadWorkspace(root));
   let cached = { key: null, controls: new Map() };
 
   // The file as last written. Parsed again only when its time or size changes.
@@ -141,7 +142,7 @@ export function createControlPassRules(input, options = {}) {
   async function read({ viewer = null } = {}) {
     const parsed = await controls();
     if (!parsed?.size) return { exists: false, controls: {} };
-    const resources = (await loadWorkspace(root)).resources;
+    const resources = (await readWorkspace()).resources;
     const byId = new Map(resources.map((record) => [record.id, record]));
     const names = new Map(resources.filter(({ type }) => type === "person").map((person) => [person.id, person.title]));
     const proposed = [...parsed.values()].some(({ barStatus }) => barStatus === "proposed");
@@ -173,7 +174,7 @@ export function createControlPassRules(input, options = {}) {
     if (!register) throw requestError(403, "The minimum bar is picked on the hosted site.");
     if (!viewer?.personId || !viewer.email) throw requestError(403, "Sign in to pick the minimum bar.");
     const control = (await controls())?.get(String(controlId ?? ""));
-    const resources = (await loadWorkspace(root)).resources;
+    const resources = (await readWorkspace()).resources;
     const byId = new Map(resources.map((record) => [record.id, record]));
     const record = control ? byId.get(control.id) : null;
     if (record?.type !== "control" || !control.minimumBar) throw requestError(404, "That control has no minimum bar to pick.");

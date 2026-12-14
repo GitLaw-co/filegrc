@@ -42,6 +42,51 @@ export function resolveDataPath(root, dataRelativePath) {
   return target;
 }
 
+// resolveDataPath for many paths in one pass: the workspace root is resolved once
+// and each directory is checked for symbolic links once. Use a new resolver for
+// each pass, since a directory can be replaced between passes.
+export function createDataPathResolver(root) {
+  const dataRoot = join(resolveWorkspaceRoot(root), "data");
+  const realDataRoot = realpathSync(dataRoot);
+  if (realDataRoot !== dataRoot) return (dataRelativePath) => resolveDataPath(root, dataRelativePath);
+  const directories = new Map();
+  // "ok", "missing" or "symlink" for each directory below data/.
+  const directoryState = (path) => {
+    if (directories.has(path)) return directories.get(path);
+    const parent = dirname(path);
+    let state = parent === dataRoot ? "ok" : directoryState(parent);
+    if (state === "ok") {
+      try {
+        if (lstatSync(path).isSymbolicLink()) state = "symlink";
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+        state = "missing";
+      }
+    }
+    directories.set(path, state);
+    return state;
+  };
+  return (dataRelativePath) => {
+    if (typeof dataRelativePath !== "string" || !dataRelativePath) {
+      throw new Error("A non-empty data-relative path is required");
+    }
+    if (!isCanonicalDataPath(dataRelativePath)) throw new Error(`Unsafe data path: ${dataRelativePath}`);
+    const target = resolve(dataRoot, dataRelativePath);
+    if (target === dataRoot || !isWithin(dataRoot, target)) return resolveDataPath(root, dataRelativePath);
+    const parent = dirname(target);
+    const state = parent === dataRoot ? "ok" : directoryState(parent);
+    if (state === "symlink") throw new Error(`Path contains a symbolic link: ${dataRelativePath}`);
+    if (state === "ok") {
+      try {
+        if (lstatSync(target).isSymbolicLink()) throw new Error(`Path contains a symbolic link: ${dataRelativePath}`);
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
+    }
+    return target;
+  };
+}
+
 export function isCanonicalDataPath(value) {
   return typeof value === "string"
     && Boolean(value)
