@@ -1540,6 +1540,18 @@ export function getRepositorySnapshot(input = process.cwd(), options = {}) {
   return snapshot;
 }
 
+// The synchronization state this process holds in memory for a workspace. It is
+// part of the repository state signature, and of the cheap change token that
+// decides when that signature must be read again.
+export function repositorySynchronizationState(input = process.cwd()) {
+  const root = resolveWorkspaceRoot(input);
+  const background = backgroundSynchronizations.get(root);
+  return JSON.stringify([
+    background ? [background.status, background.commit, background.startedAt ?? null, background.finishedAt ?? null, background.remotePushed === true, background.error ?? null] : null,
+    lastSuccessfulSynchronizations.get(root) || "",
+  ]);
+}
+
 export async function getRepositoryStateSignature(
   input = process.cwd(),
   options = {},

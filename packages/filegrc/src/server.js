@@ -85,6 +85,7 @@ import { createAppBootstrap, createAppState, createAppStateSection, createResour
 import { setupWorkspace } from "./setup.js";
 import { collectTimings, measureTiming, timingEnabled } from "./timing.js";
 import { fingerprintWorkspace } from "./validate.js";
+import { createWorkspaceSnapshotCache, workspaceChangeToken } from "./workspace-snapshot.js";
 import {
   assessWorkflow,
   buildWorkflowDelta,
@@ -129,6 +130,12 @@ export function createFilegrcServer(input = process.cwd(), options = {}) {
   assertWorkspaceEngineVersion(input, { allowModelDiagnostics: true });
   const stateSessions = new Map();
   const fileDigestCache = new Map();
+  // The workspace fingerprint and Git state signature, kept while nothing they
+  // read has changed. Every state mutation clears it.
+  const workspaceSnapshots = createWorkspaceSnapshotCache();
+  // The workspace as last read, for pages that only look records up. A read
+  // that changes records goes through loadWorkspace itself.
+  const cachedWorkspace = () => workspaceSnapshots.get(input, "workspace", () => loadWorkspace(input));
   let bootstrapSnapshotPromise = null;
   let verifiedGitCache = null;
   let stateInvalidationGeneration = 0;
@@ -138,9 +145,9 @@ export function createFilegrcServer(input = process.cwd(), options = {}) {
   const hostedAuth = options.hostedAuth ? createHostedAuth(input, options.hostedAuth) : null;
   const helpRoot = join(resolveWorkspaceRoot(input), "faq");
   const auditorView = createAuditorView(input, { secret: options.auditorSecret, now: options.now });
-  const actionRegister = createActionRegister(input, { decisionsBranch: options.actionDecisionsBranch, registerBranch: options.actionRegisterBranch, refreshMs: options.actionRefreshMs, pullRequestRepository: options.actionPullRequestRepository });
+  const actionRegister = createActionRegister(input, { decisionsBranch: options.actionDecisionsBranch, registerBranch: options.actionRegisterBranch, refreshMs: options.actionRefreshMs, pullRequestRepository: options.actionPullRequestRepository, loadWorkspace: cachedWorkspace });
   const siteStatus = createSiteStatus(input, { actionRegister, buildCommit: options.buildCommit, hosted: Boolean(hostedAuth), startupSyncedAt: hostedAuth ? options.startupSyncedAt : null, now: options.now });
-  const controlPassRules = createControlPassRules(input, { actionRegister, now: options.now });
+  const controlPassRules = createControlPassRules(input, { actionRegister, now: options.now, loadWorkspace: cachedWorkspace });
   // Locally, auditor links open on their own read-only listener, started with the
   // first link, so auditors never reach this editing server's routes. In hosted
   // mode the main server answers /auditor/ itself, behind the public URL.
@@ -204,12 +211,14 @@ export function createFilegrcServer(input = process.cwd(), options = {}) {
           activeStateMutations += 1;
           invalidateStateSessions(stateSessions);
           verifiedGitCache = null;
+          workspaceSnapshots.clear();
         },
         endStateMutation: () => {
           stateInvalidationGeneration += 1;
           activeStateMutations -= 1;
           invalidateStateSessions(stateSessions);
           verifiedGitCache = null;
+          workspaceSnapshots.clear();
           if (activeStateMutations === 0) {
             const waiters = stateMutationWaiters;
             stateMutationWaiters = [];
@@ -233,7 +242,7 @@ export function createFilegrcServer(input = process.cwd(), options = {}) {
         return json(response, 200, { html: renderMarkdown(custom?.source.replace(/^#[ \t]+.+\n*/m, "") ?? DEFAULT_SUGGESTION_GUIDE) });
       }
       if (request.method === "POST" && url.pathname === SUGGESTIONS_PATH) {
-        const viewer = actionPersonId ? await actionViewer(input, hostedAuth, request, actionPersonId) : null;
+        const viewer = actionPersonId ? await actionViewer(cachedWorkspace, hostedAuth, request, actionPersonId) : null;
         if (!viewer) return json(response, 403, { error: "Suggestions are sent from the hosted site. Change the record directly here." });
         const payload = await readJson(request);
         try {
@@ -251,7 +260,7 @@ export function createFilegrcServer(input = process.cwd(), options = {}) {
       // What makes each control pass, from audit/handover/control-status.json. A
       // workspace without the file answers { exists: false }.
       if (url.pathname === CONTROL_PASS_RULES_PATH && ["GET", "POST"].includes(request.method)) {
-        const viewer = actionPersonId ? await actionViewer(input, hostedAuth, request, actionPersonId) : null;
+        const viewer = actionPersonId ? await actionViewer(cachedWorkspace, hostedAuth, request, actionPersonId) : null;
         if (request.method === "GET") return json(response, 200, await controlPassRules.read({ viewer }));
         if (!viewer) return json(response, 403, { error: "The minimum bar is picked on the hosted site." });
         const payload = await readJson(request);
@@ -295,8 +304,8 @@ export function createFilegrcServer(input = process.cwd(), options = {}) {
         return response.end();
       }
       if (url.pathname === ACTIONS_PATH && ["GET", "POST"].includes(request.method)) {
-        const viewer = actionPersonId ? await actionViewer(input, hostedAuth, request, actionPersonId) : null;
-        return await actions(actionRegister, request, response, url, viewer, observationPeriodStart((await loadWorkspace(input)).resources), options.now ?? Date.now);
+        const viewer = actionPersonId ? await actionViewer(cachedWorkspace, hostedAuth, request, actionPersonId) : null;
+        return await actions(actionRegister, request, response, url, viewer, observationPeriodStart((await cachedWorkspace()).resources), options.now ?? Date.now);
       }
       if (attestingPersonId && ["GET", "POST"].includes(request.method)) {
         return await acknowledgements(input, request, response, url, attestingPersonId, requestOptions, actionRegister);
@@ -332,7 +341,8 @@ export function createFilegrcServer(input = process.cwd(), options = {}) {
           if (!bootstrapSnapshotPromise) {
             bootstrapSnapshotPromise = withReadGitDeadline(deadlineAt, () => stableStateSnapshot(input, {
               fileDigestCache,
-              deadlineAt
+              deadlineAt,
+              snapshots: workspaceSnapshots
             })).finally(() => {
               bootstrapSnapshotPromise = null;
             });
@@ -361,6 +371,7 @@ export function createFilegrcServer(input = process.cwd(), options = {}) {
             fingerprint: snapshot.fingerprint,
             repositorySignature,
             fileDigestCache,
+            workspaceSnapshots,
             generatedAt: new Date().toISOString(),
             expiresAt: Date.now() + STATE_SESSION_MAX_AGE_MS,
             revoked: false,
@@ -1186,8 +1197,8 @@ async function acknowledgements(input, request, response, url, personId, request
 const LISTED_ATTESTATION_KINDS = new Set(["training", "workforce-acknowledgement"]);
 
 // The signed-in Person, with the email decisions are recorded under.
-async function actionViewer(input, hostedAuth, request, personId) {
-  const person = (await loadWorkspace(input)).resources.find((record) => (
+async function actionViewer(readWorkspace, hostedAuth, request, personId) {
+  const person = (await readWorkspace()).resources.find((record) => (
     record.type === "person" && record.id === personId && record.status === "active"
   ));
   if (!person) return null;
@@ -1345,6 +1356,7 @@ async function answerAuditor(auditorView, request, response, url) {
 }
 
 async function stableStateSnapshot(input, options) {
+  if (options.snapshots) return cachedStateSnapshot(input, options.snapshots, options, { unstable: stateSessionExpiredError });
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const first = await fingerprintWorkspace(input, {
       fileDigestCache: options.fileDigestCache,
@@ -1366,6 +1378,19 @@ async function stableStateSnapshot(input, options) {
     ) return [second, secondRepositorySignature];
   }
   throw stateSessionExpiredError();
+}
+
+// The fingerprint and Git state signature, read once and kept while the
+// workspace change token stays the same. The cache keeps a value only when the
+// token was the same before and after the read, which also proves the read saw
+// one stable state.
+function cachedStateSnapshot(input, snapshots, options, retry = {}) {
+  return snapshots.get(input, "state-snapshot", () => Promise.all([
+    fingerprintWorkspace(input, { fileDigestCache: options.fileDigestCache, deadlineAt: options.deadlineAt }),
+    getRepositoryStateSignature(input, {
+      timeoutMs: options.deadlineAt === undefined ? undefined : Math.max(1, Math.ceil(options.deadlineAt - performance.now()))
+    })
+  ]), retry);
 }
 
 export async function serveWorkspace(input = process.cwd(), options = {}) {
@@ -1525,11 +1550,20 @@ async function loadStateSessionSection(session, section, serverOptions, programI
   const ownsVerification = verificationContext === null;
   const sharedVerification = verificationContext || {};
   let calculationEntry = session.promises.get(cacheKey);
+  // The repository section reports live Git status. It is reused only while the
+  // workspace change token, which covers every input of that status, is unchanged.
+  let repositoryToken = null;
+  if (!calculationEntry && section === "repository" && session.workspaceSnapshots) {
+    repositoryToken = await workspaceChangeToken(session.loaded.root);
+    assertCurrentStateSession(session);
+    calculationEntry = session.promises.get(cacheKey);
+  }
   if (!calculationEntry) {
     // A later page load at the same revision reuses what an earlier one calculated,
-    // when it is no older than a state session may itself be. The repository
-    // section reports live Git status, so only its validation is reused.
-    const shared = section === "repository" ? null : sharedStateCalculation(session, cacheKey);
+    // when it is no older than a state session may itself be.
+    const shared = section === "repository"
+      ? sharedRepositoryCalculation(session, cacheKey, repositoryToken)
+      : sharedStateCalculation(session, cacheKey);
     if (shared) {
       makeStateSessionCalculationRoom(session);
       session.promises.set(cacheKey, shared);
@@ -1548,7 +1582,7 @@ async function loadStateSessionSection(session, section, serverOptions, programI
       : section === "audits"
         ? Promise.all([loadStateSessionSection(session, "program", serverOptions, programId, sharedVerification, deadlineAt)])
         : Promise.resolve([]);
-    calculationEntry = { promise: null, completedAt: null, deadlineAt };
+    calculationEntry = { promise: null, completedAt: null, deadlineAt, token: repositoryToken };
     calculationEntry.promise = dependencies.then(async (results) => {
       const repository = section === "workflow" ? results[0] : null;
       const program = section === "workflow" ? results[1] : section === "audits" ? results[0] : null;
@@ -1579,7 +1613,7 @@ async function loadStateSessionSection(session, section, serverOptions, programI
         : session.calculationCache.calculator.calculate(session.calculationCache.id, session.loaded, section, calculationOptions, deadlineAt));
     }).then((state) => {
       calculationEntry.completedAt = performance.now();
-      if (section !== "repository") session.calculationCache.sections?.set(cacheKey, calculationEntry);
+      if (section !== "repository" || calculationEntry.token) session.calculationCache.sections?.set(cacheKey, calculationEntry);
       return state;
     }).catch((error) => {
       if (session.promises.get(cacheKey) === calculationEntry) session.promises.delete(cacheKey);
@@ -1623,6 +1657,12 @@ function sharedStateCalculation(session, key) {
     return null;
   }
   return entry;
+}
+
+function sharedRepositoryCalculation(session, key, token) {
+  if (!token) return null;
+  const entry = sharedStateCalculation(session, key);
+  return entry?.token === token ? entry : null;
 }
 
 function sharedStateValidation(session, deadlineAt) {
@@ -1843,6 +1883,12 @@ async function verifyStateSessionSnapshot(session, notBefore = 0, deadlineAt) {
     // a new pass.
     await new Promise((resolve) => setImmediate(resolve));
     verification.startedAt = performance.now();
+    if (session.workspaceSnapshots) {
+      return measureTiming("state-verification", () => cachedStateSnapshot(session.loaded.root, session.workspaceSnapshots, {
+        fileDigestCache: session.fileDigestCache,
+        deadlineAt
+      }, { attempts: 1 }));
+    }
     return Promise.all([
       measureTiming("state-verification-files", () => fingerprintWorkspace(session.loaded.root, {
         fileDigestCache: session.fileDigestCache,

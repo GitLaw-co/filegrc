@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { access, chmod, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, mkdtemp, readFile, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -41,6 +41,14 @@ import { reconcileMutationSynchronization } from "../src/server.js";
 import { collectTimings } from "../src/timing.js";
 import { makeComprehensiveWorkspace } from "./fixtures.js";
 import { createGitHistory, makeWorkspace, writeJson } from "./helpers.js";
+
+// Moves a tracked file's times without changing its content. The workspace change
+// token moves, so the next verification reads the files and Git again, while the
+// fingerprint and Git state, and so the state session, stay the same.
+async function touchWorkspaceFile(root) {
+  const later = new Date(Date.now() + 60_000);
+  await utimes(join(root, "data", "workspace.json"), later, later);
+}
 
 const execute = promisify(execFile);
 
@@ -281,6 +289,7 @@ test("tokenized workflow detail rejects transient Git deadline failures and reco
   context.after(restore);
 
   const path = `/api/resource/${encodeURIComponent(detailRecord.type)}/${encodeURIComponent(detailRecord.id)}?workflow=true&token=${encodeURIComponent(bootstrap.stateToken)}`;
+  await touchWorkspaceFile(root);
   assert.equal((await fetch(`${served.url}${path}`)).status, 503);
   failHistory = false;
   assert.equal((await fetch(`${served.url}${path}`)).status, 200);
@@ -327,6 +336,7 @@ test("repository sections reject revision-read deadlines and recover on retry", 
   context.after(restore);
 
   const path = `/api/state/repository?token=${encodeURIComponent(bootstrap.stateToken)}`;
+  await touchWorkspaceFile(root);
   assert.equal((await fetch(`${served.url}${path}`)).status, 503);
   assert.equal((await fetch(`${served.url}${path}`)).status, 200);
 });
@@ -3046,8 +3056,9 @@ test("new bootstrap tokens reuse verified Git reads and invalidate on files, HEA
   const warmResponse = await repository(second);
   assert.equal(warmResponse.status, 200);
   assert.equal(calls.some((command) => command.startsWith("log ") || command.startsWith("diff ")), false, calls.join("\n"));
-  // Verification must still read live Git, independently of the calculation cache.
-  assert.ok(calls.includes("status --porcelain=v2 --branch -z --untracked-files=all"));
+  // Verification checks the workspace change token, independently of the
+  // calculation cache: with no file, HEAD or index change it runs no Git status.
+  assert.equal(calls.includes("status --porcelain=v2 --branch -z --untracked-files=all"), false, calls.join("\n"));
   const ownerPath = join(root, "data", "people", "person-owner.json");
   const original = await readFile(ownerPath, "utf8");
   await writeFile(ownerPath, `${original}\n`);

@@ -439,6 +439,7 @@ export function createActionRegister(input, options = {}) {
   }
   const now = options.now ?? (() => new Date());
   const refreshMs = options.refreshMs ?? REFRESH_MS;
+  const readWorkspace = options.loadWorkspace ?? (() => loadWorkspace(root));
   const configuredRepository = options.pullRequestRepository ? String(options.pullRequestRepository).toLowerCase() : null;
   let remoteRepository;
   const blobCache = new Map();
@@ -469,7 +470,7 @@ export function createActionRegister(input, options = {}) {
   }
 
   async function repository() {
-    const loaded = await loadWorkspace(root);
+    const loaded = await readWorkspace();
     const renderer = loaded.resources.find(({ type, id }) => type === "renderer-settings" && id === "renderer-settings");
     const remote = String(renderer?.repositoryRemote || "origin").trim();
     if (!isSafeBranchName(remote)) throw new Error("The configured repository remote is not a safe Git name.");
@@ -481,6 +482,24 @@ export function createActionRegister(input, options = {}) {
   }
 
   async function fetchBranch(remote, trackingRef) {
+    // Both branches in one fetch: one network round trip instead of two. When
+    // either branch is missing on the remote, fall back to one fetch each.
+    if (registerBranch) {
+      const fetchedBoth = await runGitCommand(root, ["fetch", "--no-tags", "--recurse-submodules=no", "--", remote,
+        `+refs/heads/${branch}:${trackingRef}`, `+refs/heads/${registerBranch}:${registerRef(remote)}`], {
+        operation: "fetch saved action decisions and the action register", timeoutMs: 30_000
+      }).then(() => true, (error) => {
+        if (/couldn't find remote ref|could not find remote ref/i.test(error.message)) return false;
+        throw error;
+      });
+      if (fetchedBoth) {
+        lastFetchAt = Date.now();
+        lastFetchOkAt = lastFetchAt;
+        lastFetchFailed = false;
+        lastRemote = remote;
+        return;
+      }
+    }
     try {
       await runGitCommand(root, ["fetch", "--no-tags", "--recurse-submodules=no", "--", remote, `+refs/heads/${branch}:${trackingRef}`], {
         operation: "fetch saved action decisions", timeoutMs: 30_000
@@ -537,7 +556,13 @@ export function createActionRegister(input, options = {}) {
     if (!registerBranch) return (await loadActionRegister(root)).actions.length > 0;
     try {
       const { remote, trackingRef } = await repository();
-      await refresh(remote, trackingRef);
+      // The sidebar only needs to know the register has actions, so it reads the
+      // register as last fetched. It fetches only when this process has not
+      // fetched it yet, so opening a page does not wait for the network each time.
+      const fetched = lastFetchOkAt > 0 && await runGitCommand(root, ["rev-parse", "--verify", "--quiet", `${registerRef(remote)}^{commit}`], {
+        operation: "find the action register"
+      }).catch(() => "");
+      if (!fetched) await refresh(remote, trackingRef);
       return (await loadRegister(remote)).actions.length > 0;
     } catch {
       return false;
@@ -575,10 +600,12 @@ export function createActionRegister(input, options = {}) {
 
   // The heads to show on the page: those read in the last `refreshMs`, the rest
   // asked of the remote, which is a network round trip.
-  async function shownPullRequestHeads(remote, numbers) {
+  async function shownPullRequestHeads(remote, numbers, readThisView = null) {
     const heads = new Map();
     const missing = [];
     for (const number of new Set(numbers)) {
+      // Read by this same view, while the branch fetch ran.
+      if (readThisView?.has(number)) { heads.set(number, readThisView.get(number)); continue; }
       const known = shownHeads.get(`${remote}\0${number}`);
       if (known && Date.now() - known.at < refreshMs) { if (known.head) heads.set(number, known.head); }
       else missing.push(number);
@@ -589,14 +616,14 @@ export function createActionRegister(input, options = {}) {
 
   // Each waiting action's linked pull requests with their current head, so the
   // page can say which version an Approve covers. A failed lookup leaves headSha null.
-  async function withPullRequests(actions, remote, problems) {
+  async function withPullRequests(actions, remote, problems, prefetched = new Map()) {
     const repository = await pullRequestRepository(remote);
     const linked = actions.map((action) => (DECIDABLE.has(action.status) ? actionPullRequests(action, repository) : []));
     const numbers = linked.flat().map(({ number }) => number);
     let heads = new Map();
     if (numbers.length) {
       try {
-        heads = await shownPullRequestHeads(remote, numbers);
+        heads = await shownPullRequestHeads(remote, numbers, prefetched);
       } catch {
         problems.push("The current versions of linked pull requests could not be read. Reload before approving.");
       }
@@ -604,6 +631,20 @@ export function createActionRegister(input, options = {}) {
     return actions.map((action, index) => (linked[index].length
       ? { ...action, pullRequests: linked[index].map((pr) => ({ ...pr, headSha: heads.get(pr.number) ?? null })) }
       : action));
+  }
+
+  async function prefetchPullRequestHeads(remote) {
+    if (!registerBranch) return new Map();
+    try {
+      const known = await loadRegister(remote);
+      const repository = await pullRequestRepository(remote);
+      const numbers = known.actions.flatMap((action) => (DECIDABLE.has(action.status) ? actionPullRequests(action, repository) : []))
+        .map(({ number }) => number);
+      return numbers.length ? await shownPullRequestHeads(remote, numbers) : new Map();
+    } catch {
+      // withPullRequests asks again and reports a failure.
+      return new Map();
+    }
   }
 
   async function prefix() {
@@ -673,7 +714,10 @@ export function createActionRegister(input, options = {}) {
       if (!local.exists) return { ...local, decisions: [] };
     }
     const { loaded, remote, trackingRef } = await repository();
-    const fresh = await refresh(remote, trackingRef);
+    // Ask the remote for the linked pull requests' heads while the branch fetch
+    // runs, so the two network round trips overlap. A pull request first linked
+    // by the fetched register is asked for afterwards.
+    const [fresh, prefetched] = await Promise.all([refresh(remote, trackingRef), prefetchPullRequestHeads(remote)]);
     const register = await loadRegister(remote);
     if (!register.exists) return { ...register, decisions: [] };
     const problems = [...register.problems];
@@ -687,7 +731,7 @@ export function createActionRegister(input, options = {}) {
     const reviews = applyPendingReviews(applyPendingDecisions(register.actions, decisions), register.pending);
     const waiting = resolveWaitingOn(reviews.actions);
     problems.push(...reviews.problems, ...waiting.problems);
-    const actions = await withPullRequests(waiting.actions, remote, problems);
+    const actions = await withPullRequests(waiting.actions, remote, problems, prefetched);
     return { exists: true, actions, problems, decisions, people, activity: register.activity ?? [], hasActivity: register.hasActivity === true };
   }
 

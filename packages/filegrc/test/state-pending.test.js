@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -27,6 +27,15 @@ async function fixture(context, options = {}) {
   assert.equal(response.status, 200);
   const bootstrap = await response.json();
   return { root, url: running.url, token: bootstrap.stateToken };
+}
+
+// Moves a tracked file's times without changing its content, so the next read
+// verifies the workspace again with Git and file reads (and stays pending for a
+// moment) while the state session itself stays valid. Without it a verification
+// answered from the workspace change token completes before the pending timer.
+async function touchWorkspaceFile(root) {
+  const later = new Date(Date.now() + 60_000 + Math.random() * 60_000);
+  await utimes(join(root, "data", "workspace.json"), later, later);
 }
 
 function sectionPath(section, token) {
@@ -91,9 +100,10 @@ test("cold state sections return pending and finish for async and legacy callers
 });
 
 test("concurrent pending resource details and history retain the complete result", async (context) => {
-  const { url, token } = await fixture(context);
+  const { root, url, token } = await fixture(context);
   const paths = [resourcePath(token), resourcePath(token, "history=only")];
   for (const path of paths) {
+    await touchWorkspaceFile(root);
     const responses = await Promise.all(Array.from({ length: 3 }, () => (
       fetch(`${url}${path}`, { headers: asyncHeaders })
     )));
@@ -151,6 +161,7 @@ test("async response budgets do not replace the total calculation deadlines", as
 test("pending state and detail requests reject changed snapshot tokens", async (context) => {
   const { root, url, token } = await fixture(context);
   const paths = [sectionPath("workflow", token), resourcePath(token), resourcePath(token, "history=only")];
+  await touchWorkspaceFile(root);
   const initial = await Promise.all(paths.map((path) => fetch(`${url}${path}`, { headers: asyncHeaders })));
   await Promise.all(initial.map((response) => assertPending(response, token)));
 
@@ -165,7 +176,8 @@ test("pending state and detail requests reject changed snapshot tokens", async (
 });
 
 test("a failed pending Git calculation returns failure and permits a fresh retry", async (context) => {
-  const { url, token } = await fixture(context);
+  const { root, url, token } = await fixture(context);
+  await touchWorkspaceFile(root);
   let failRevisionRead = true;
   const restore = setGitCommandInterceptorForTests(({ args, run }) => {
     if (failRevisionRead && args[0] === "rev-parse" && args.includes("--verify")) {
@@ -192,7 +204,8 @@ test("a failed pending Git calculation returns failure and permits a fresh retry
 
 
 test("calculation budgets preserve individual history and snapshot Git limits", async (context) => {
-  const { url, token } = await fixture(context);
+  const { root, url, token } = await fixture(context);
+  await touchWorkspaceFile(root);
   const commands = [];
   context.after(setGitSubprocessObserverForTests((event) => commands.push(event)));
   const response = await fetch(`${url}${resourcePath(token, "history=only")}`);
