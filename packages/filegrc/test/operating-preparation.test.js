@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -156,6 +156,55 @@ test("an open, assigned and dated Action Item records a preparation gap as known
   const partial = await assessProgramReadiness(root, { asOf: "2026-10-13" });
   assert.equal(partial.preparationReady, false, "every blocking check must be named");
   assert.ok(groups(partial).some(({ preparationChecks }) => preparationChecks.find(({ id }) => id === checkIds[0])?.blocking === true));
+});
+
+test("an open, assigned Action Item due later records a planned Control as a known gap without marking it implemented", async (context) => {
+  const { root, controls } = await fixture(context);
+  const controlPath = join(root, "data", "controls", `${controls[0].id}.json`);
+  const control = JSON.parse(await readFile(controlPath, "utf8"));
+  await writeFile(controlPath, `${JSON.stringify({ ...control, status: "planned" }, null, 2)}\n`);
+  const itemId = `control-${control.id}`;
+  const reviewInputs = (readiness) => readiness.stages.find(({ id }) => id === "controls").items
+    .filter(({ id }) => [itemId, "prepare-baseline-evidence", "confirm-operating-ownership"].includes(id));
+  const controlItem = (readiness) => readiness.stages.find(({ id }) => id === "controls").items.find(({ id }) => id === itemId);
+  const before = await assessProgramReadiness(root, { asOf: "2026-10-13" });
+  assert.equal(controlItem(before).preparationDeferred, undefined);
+  const preparationIds = reviewInputs(before).flatMap(({ preparationChecks = [] }) => preparationChecks.filter(({ blocking }) => blocking).map(({ id }) => id));
+  const gap = {
+    id: "action-item-known-control-gap", type: "action-item", title: "Put the planned Control in place",
+    status: "open", assigneeIds: ["person-example"], sourceResourceId: control.id,
+    completionWindow: { precision: "date", startsOn: "2026-10-13", dueOn: "2026-11-30", overdueOn: "2026-12-07" },
+    knownGapCheckIds: [itemId, ...preparationIds]
+  };
+  const path = join(root, "data", "action-items", `${gap.id}.json`);
+  await mkdir(join(root, "data", "action-items"), { recursive: true });
+  const save = (record) => writeFile(path, `${JSON.stringify(record, null, 2)}\n`);
+  await save(gap);
+  const validation = await validateWorkspace(root);
+  assert.deepEqual(validation.diagnostics.filter(({ path: diagnosticPath }) => diagnosticPath?.includes(gap.id)), []);
+
+  const after = await assessProgramReadiness(root, { asOf: "2026-10-13" });
+  const deferred = controlItem(after);
+  assert.equal(deferred.preparationDeferred, true);
+  assert.equal(deferred.status, "action", "the Control still counts as open work");
+  assert.equal(deferred.implementationState, "planned");
+  assert.deepEqual(deferred.deferral.actionItemIds, [gap.id]);
+  assert.equal(deferred.deferral.dueOn, "2026-11-30");
+  assert.match(deferred.message, /action-item-known-control-gap/);
+  assert.equal(controlOversightEligible(reviewInputs(after)), true, "the known gap does not hold back the Control collection review");
+  assert.equal(after.evidenceReady, false);
+  assert.ok(after.policyActivations.some(({ plannedOrPartialControlIds }) => plannedOrPartialControlIds.includes(control.id)));
+
+  const notDeferred = async (message) => assert.equal(controlItem(await assessProgramReadiness(root, { asOf: "2026-10-13" })).preparationDeferred, undefined, message);
+  await save({ ...gap, assigneeIds: ["person-missing-example"] });
+  await notDeferred("a known gap needs a current assignee");
+  await save({ ...gap, status: "done", completedOn: "2026-10-13", completionWindow: undefined });
+  await notDeferred("a closed Action Item does not defer the Control");
+  await save({ ...gap, completionWindow: { ...gap.completionWindow, startsOn: "2026-09-01", dueOn: "2026-10-12", overdueOn: "2026-10-19" } });
+  await notDeferred("an Action Item past its due date does not defer the Control");
+  await save(gap);
+  await writeFile(controlPath, `${JSON.stringify({ ...control, status: "implemented", ownerIds: [] }, null, 2)}\n`);
+  await notDeferred("an implemented Control with missing checks is not a known gap");
 });
 
 test("baseline test readiness requires dated execution for the population, separate from applicability and recurring completion", async (context) => {

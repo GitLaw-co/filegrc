@@ -2,7 +2,7 @@ import { collectionReviewCommands } from "./collection-review-handoff.js";
 import { governedMarkdownSource, registerGovernedLookup, governedContentBaseline, pendingGovernedSuccessor, governedApprovalContentMatches } from "./governed-content-baseline.js";
 import { planWorkQueue, sourceDeadlineValidation } from "./work-queue.js";
 import { withAssessmentCache } from "./calculation-cache.js";
-import { assessOperatingPreparation, firstOperatingTasks } from "./operating-preparation.js";
+import { assessOperatingPreparation, deferPlannedControlItems, firstOperatingTasks } from "./operating-preparation.js";
 import { reportingCutoverIssues } from "./activation-readiness.js";
 import { recordBelongsToProgram } from "./program.js";
 import { modelSupports } from "../model/index.js";
@@ -250,6 +250,7 @@ async function assessProgramReadinessUncached(input, options = {}) {
     controlStage.items,
     asOfTime
   );
+  if (modelSupports(loaded.model, "operating-preparation")) controlStage.items = deferPlannedControlItems(loaded, controlStage.items, asOf);
   const controlOversight = collectionReviews.find(({ resourceType }) => resourceType === "control");
   const controlReviewPrerequisiteIds = controlStage.items.map(({ id }) => id);
   const existingOperatingReview = preparation?.active && controlOversight?.complete === true;

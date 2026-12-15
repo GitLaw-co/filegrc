@@ -232,11 +232,15 @@ function actionItemDueOn(record) {
 // unless it is complete, waits for that activation, or is a known gap: an open
 // Action Item with a current assignee and a due date names the check in
 // knownGapCheckIds. The Action Item keeps the work visible in the Work Queue.
-export function deferPreparationChecks(loaded, checks, asOf) {
+function knownGapActionItems(loaded) {
   const byId = new Map(loaded.resources.map((record) => [record.id, record]));
-  const gaps = loaded.resources.filter((record) => record.type === "action-item"
+  return loaded.resources.filter((record) => record.type === "action-item"
     && OPEN_ACTION_ITEM_STATUSES.has(record.status) && Array.isArray(record.knownGapCheckIds) && record.knownGapCheckIds.length
     && currentPartyPeople(record.assigneeIds || [], byId).size > 0 && actionItemDueOn(record));
+}
+
+export function deferPreparationChecks(loaded, checks, asOf) {
+  const gaps = knownGapActionItems(loaded);
   return checks.map((check) => {
     if (check.complete) return { ...check, blocking: false };
     if (check.deferral) return { ...check, status: "later", blocking: false };
@@ -246,6 +250,26 @@ export function deferPreparationChecks(loaded, checks, asOf) {
     return { ...check, status: "later", blocking: false, deferral: { kind: "known-gap", actionItemIds: items.map(({ id }) => id),
       assigneeIds: unique(items.flatMap(({ assigneeIds = [] }) => assigneeIds)), dueOn, overdue: dueOn < asOf,
       reason: `Tracked as a known gap by ${items.map(({ id }) => id).join(", ")}, due ${dueOn}. It does not block the Control collection review or activation.` } };
+  });
+}
+
+// A planned Control may also be a known gap: an open Action Item with a current
+// assignee and a due date that has not passed names the Control's readiness
+// item ID (control-<control id>) in knownGapCheckIds. The item stays "action",
+// so the Control still counts as unimplemented everywhere else; it only stops
+// holding back the Control collection review.
+export function deferPlannedControlItems(loaded, items, asOf) {
+  const gaps = knownGapActionItems(loaded).filter((record) => actionItemDueOn(record) >= asOf);
+  const byId = new Map(loaded.resources.map((record) => [record.id, record]));
+  return items.map((entry) => {
+    if (entry.resourceType !== "control" || entry.status === "complete" || byId.get(entry.resourceId)?.status !== "planned") return entry;
+    const tracking = gaps.filter(({ knownGapCheckIds }) => knownGapCheckIds.includes(entry.id));
+    if (!tracking.length) return entry;
+    const actionItemIds = tracking.map(({ id }) => id);
+    const dueOn = tracking.map(actionItemDueOn).sort()[0];
+    return { ...entry, preparationDeferred: true,
+      deferral: { kind: "known-gap", actionItemIds, assigneeIds: unique(tracking.flatMap(({ assigneeIds = [] }) => assigneeIds)), dueOn },
+      message: `Planned; tracked as a known gap by ${actionItemIds.join(", ")}, due ${dueOn}. It does not block the Control collection review. ${entry.message}` };
   });
 }
 
