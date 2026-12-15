@@ -636,26 +636,33 @@ function extendRecordState(index, model, commit, parentState) {
   )).map(({ beforePath }) => beforePath));
   for (const change of changes) {
     if (!change.beforePath?.endsWith(".json") && !change.afterPath?.endsWith(".json")) continue;
-    const previous = recordAtPath(parentState, change.beforePath);
-    if (previous) {
-      for (const markdown of parentState?.model ? markdownEntries(parentState.model, previous.record) : []) {
+    const previousAtPath = recordAtPath(parentState, change.beforePath);
+    if (previousAtPath) {
+      for (const markdown of parentState?.model ? markdownEntries(parentState.model, previousAtPath.record) : []) {
         state.markdownOwnersByPath.set(`data/${markdown.path}`, null);
       }
     }
     if (change.beforePath?.endsWith(".json") && change.beforePath !== change.afterPath) {
       state.recordsByPath.set(change.beforePath, null);
-      if (previous?.record.id) {
-        const replacement = [...changedRecordsByPath.values()].find(({ record }) => record.id === previous.record.id);
+      if (previousAtPath?.record.id) {
+        const replacement = [...changedRecordsByPath.values()].find(({ record }) => record.id === previousAtPath.record.id);
         if (!replacement) {
-          state.recordsById.set(previous.record.id, null);
-          const identity = identityAtId(parentState, previous.record.id);
-          if (identity) state.identitiesById.set(previous.record.id, { ...identity, active: false });
+          state.recordsById.set(previousAtPath.record.id, null);
+          const identity = identityAtId(parentState, previousAtPath.record.id);
+          if (identity) state.identitiesById.set(previousAtPath.record.id, { ...identity, active: false });
         }
       }
     }
     if (change.afterPath?.endsWith(".json")) {
       const current = changedRecordsByPath.get(change.afterPath) || null;
-      if (!current && !previous) continue; // Owned attachments and ignored non-record files.
+      if (!current && !previousAtPath) continue; // Owned attachments and ignored non-record files.
+      // Git pairs a deleted file with an added one as a rename when their text is similar enough.
+      // When the record at the new path has another ID, it is a new record: the old one was
+      // removed above, and this one takes the checks a separately added file gets.
+      const previous = previousAtPath && current && change.beforePath !== change.afterPath
+        && previousAtPath.record.id !== current.record.id
+        ? null
+        : previousAtPath;
       if (!current || (historicalModel && !historicalModel.resources[current.record.type])) {
         throw new Error(`Git history contains an unsupported data record at ${commit.slice(0, 12)}:${change.afterPath}.`);
       }

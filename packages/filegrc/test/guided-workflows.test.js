@@ -865,6 +865,40 @@ test("fails reconciliation closed when a committed ID is reused with another typ
   await assert.rejects(planReconciliation(root), /Invalid historical resource|reuses deleted record ID/);
 });
 
+test("reads a renamed record file with a new ID as a removal plus a new record", async (context) => {
+  const root = await modelThreeWorkspace(context, "filegrc-reconcile-renamed-new-id-");
+  const owner = JSON.parse(await readFile(join(root, "data", "people", "person-owner.json"), "utf8"));
+  await writeJson(join(root, "data", "people", "person-extra.json"), { ...owner, id: "person-extra", title: "Extra Person" });
+  await commitAll(root, "Create rename workspace");
+  await execute("git", ["mv", "data/people/person-extra.json", "data/people/person-renamed.json"], { cwd: root });
+  await writeJson(join(root, "data", "people", "person-renamed.json"), { ...owner, id: "person-renamed", title: "Extra Person" });
+  await execute("git", ["add", "data/people/person-renamed.json"], { cwd: root });
+  await execute("git", ["commit", "-m", "Rename the file and change the ID"], { cwd: root });
+  const { stdout } = await execute("git", ["show", "--name-status", "-M", "--format=", "HEAD"], { cwd: root });
+  assert.match(stdout, /^R\d+\s+data\/people\/person-extra\.json\s+data\/people\/person-renamed\.json/m);
+
+  await planReconciliation(root);
+
+  // The removed ID is retired like any deleted record: it cannot come back as another type.
+  await writeJson(join(root, "data", "people", "person-extra.json"), { ...owner, id: "person-extra", type: "vendor", title: "Reused as a Vendor" });
+  await execute("git", ["add", "data/people/person-extra.json"], { cwd: root });
+  await execute("git", ["commit", "-m", "Reuse the removed ID"], { cwd: root });
+  await assert.rejects(planReconciliation(root), /Invalid historical resource|reuses deleted record ID/);
+});
+
+test("still fails closed when a record changes its ID at the same path", async (context) => {
+  const root = await modelThreeWorkspace(context, "filegrc-reconcile-same-path-new-id-");
+  const owner = JSON.parse(await readFile(join(root, "data", "people", "person-owner.json"), "utf8"));
+  const path = join(root, "data", "people", "person-extra.json");
+  await writeJson(path, { ...owner, id: "person-extra", title: "Extra Person" });
+  await commitAll(root, "Create same-path workspace");
+  await writeJson(path, { ...owner, id: "person-other", title: "Extra Person" });
+  await execute("git", ["add", "data/people/person-extra.json"], { cwd: root });
+  await execute("git", ["commit", "-m", "Change the ID in place"], { cwd: root });
+
+  await assert.rejects(planReconciliation(root), /Invalid historical resource|immutable record identity/);
+});
+
 test("allows a deleted record to be restored at the same path and type", async (context) => {
   const root = await modelThreeWorkspace(context, "filegrc-reconcile-restored-id-");
   await commitAll(root, "Create restore workspace");
