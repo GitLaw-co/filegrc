@@ -68,11 +68,15 @@ test("owner impact metadata preserves the committed independent schedule approva
       : type === "obligation-rule" ? { ...record, window: { precision: "date", startsAfter: 0, dueAfter: 4 } }
       : type === "control" ? { ...record, description: "The Control now performs a different operating duty." }
       : { ...record, version: "materially-revised" }) };
-    assert.equal(assessCollectionReview(altered, "obligation", { programId: program.id }).complete, false, type);
+    // Cadence is schedule substance. Text and versions of linked Controls and
+    // Policies are not: they have their own reviews and approvals.
+    assert.equal(assessCollectionReview(altered, "obligation", { programId: program.id }).complete, type !== "obligation-rule", type);
+    assert.notEqual(collectionRevision(altered, "obligation", { programId: program.id }), beforeRevision, type);
   }
   const policy = loaded.resources.find(({ type }) => type === "policy");
   const policyPath = join(root, "data", markdownEntries(loaded.model, policy)[0].path);
   const originalContent = await readFile(policyPath, "utf8");
   await writeFile(policyPath, `${originalContent}\nManagement requires an additional operating duty.\n`);
-  assert.equal(assessCollectionReview(await loadWorkspace(root), "obligation", { programId: program.id }).complete, false);
+  assert.equal(assessCollectionReview(await loadWorkspace(root), "obligation", { programId: program.id }).complete, true,
+    "changed Policy text needs its own approval; it does not reopen the schedule review");
 });

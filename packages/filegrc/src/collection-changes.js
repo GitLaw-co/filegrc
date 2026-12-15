@@ -9,7 +9,7 @@ import { resolveProgram } from "./program.js";
 import { resolveDataPath } from "./paths.js";
 import { canonicalCalculatedRevision } from "./revisions.js";
 
-export function collectionChangesSinceReview(loaded, resourceType, review, programId) {
+export function collectionChangesSinceReview(loaded, resourceType, review, programId, substance = false) {
   if (!/^[a-f0-9]{40,64}$/i.test(review?.scopeRevision || "") || !loaded.root) return unavailable("The reviewed Git snapshot is unavailable. Compare the current records with the prior review.");
   const before = reviewHistoricalWorkspace(reviewHistoryContext(loaded.root, loaded), review.scopeRevision);
   if (!before) return unavailable("The reviewed Git snapshot is unavailable. Compare the current records with the prior review.");
@@ -32,9 +32,15 @@ export function collectionChangesSinceReview(loaded, resourceType, review, progr
   })) {
     return unavailable("The stored revision does not match the reviewed Git snapshot. Compare the current records with the prior review.");
   }
-  const priorInputs = new Map(collectionRevisionInputs(before, resourceType, priorProgram)
+  // A schedule set review goes stale on substance: owner, cadence, coverage.
+  // List those changes. If there are none, the review aged out; list everything.
+  if (resourceType === "obligation" && !substance) {
+    const changed = collectionChangesSinceReview(loaded, resourceType, review, programId, true);
+    if (changed.status === "available") return changed;
+  }
+  const priorInputs = new Map(collectionRevisionInputs(before, resourceType, priorProgram, { substance })
     .map((input) => [input.record.id, input]));
-  const currentInputs = new Map(collectionRevisionInputs(loaded, resourceType, currentProgram)
+  const currentInputs = new Map(collectionRevisionInputs(loaded, resourceType, currentProgram, { substance })
     .map((input) => [input.record.id, input]));
   const authoritativeSourceId = review.authoritativeComponentId || review.authoritativeSystemId;
   for (const [source, inputs] of [[before, priorInputs], [loaded, currentInputs]]) {
@@ -72,7 +78,7 @@ export function collectionChangesSinceReview(loaded, resourceType, review, progr
       });
     }
   }
-  const scopeFields = changedFields(
+  const scopeFields = substance ? [] : changedFields(
     collectionScopeRevisionFacts(before, resourceType, priorProgram),
     collectionScopeRevisionFacts(loaded, resourceType, currentProgram),
     loaded.model,

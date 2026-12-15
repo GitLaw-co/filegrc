@@ -3,6 +3,8 @@ import { calculationMemo } from "./calculation-cache.js";
 import { CALCULATED_REVISION_FIELDS, CALCULATED_REVISION_MAP_FIELDS, calculateRevision, canonicalCalculatedRevision, revisionsMatch } from "./revisions.js";
 import { reviewCommitsChangingTypes, reviewHistoricalWorkspace, reviewHistoryCommits, reviewHistoryContext } from "./historical-workspace.js";
 import { loadModel } from "../model/index.js";
+import { APPLICABILITY_SUBSTANCE_FIELDS, applicabilitySubstance, reviewWithinValidity } from "./review-substance.js";
+import { currentCalendarDate } from "./time.js";
 
 const scopeSourceTypes = new Set([
   "workspace", "program", "commitment", "control", "complementary-control",
@@ -297,7 +299,7 @@ function applicabilityResourceFactsUncached(record, model, options) {
 }
 
 export function applicabilityReviewIsCurrent(review, record, program, resources, model, root = null, scopeIndex = null) {
-  return calculationMemo(resources, "applicability-current", [JSON.stringify(review), record, program, model, root], () =>
+  return calculationMemo(resources, "applicability-current", [JSON.stringify(review), record, program, model, root, new Date().toISOString().slice(0, 10)], () =>
     applicabilityReviewIsCurrentUncached(review, record, program, resources, model, root, scopeIndex));
 }
 
@@ -369,7 +371,49 @@ function applicabilityReviewIsCurrentUncached(review, record, program, resources
       }))) return true;
     }
   }
-  return false;
+  return substanceReviewMatches(review, record, program, resources, root);
+}
+
+// A review made on an earlier snapshot stays valid for twelve months while the
+// record's substance is what the reviewer saw. The stored hash must first match
+// the full scope calculation at a committed snapshot, so the review is proven
+// as it was recorded and is never rewritten.
+function substanceReviewMatches(review, record, program, resources, root) {
+  if (!root || !APPLICABILITY_SUBSTANCE_FIELDS[record?.type]) return false;
+  const timezone = resources.find(({ type }) => type === "workspace")?.timezone || "UTC";
+  if (!reviewWithinValidity(review.reviewedOn, currentCalendarDate(timezone))) return false;
+  const context = reviewHistoryContext(root, resources);
+  const currentSubstance = applicabilitySubstance(record);
+  const key = JSON.stringify(["substance", record.id, program?.id, review.scopeRevision, currentSubstance]);
+  context.applicabilityMatches ||= new Map();
+  if (context.applicabilityMatches.has(key)) return context.applicabilityMatches.get(key);
+  const remember = (result) => { context.applicabilityMatches.set(key, result); return result; };
+  const types = new Set([...scopeSourceTypes, record.type]);
+  const commits = context.index?.available ? reviewCommitsChangingTypes(context.index, types) : reviewHistoryCommits(context);
+  for (const commit of [...commits].reverse()) {
+    const snapshot = reviewHistoricalWorkspace(context, commit);
+    if (!snapshot) continue;
+    const historicalRecord = snapshot.byId?.get(record.id) || snapshot.resources.find(({ id }) => id === record.id);
+    const historicalProgram = snapshot.byId?.get(program?.id) || snapshot.resources.find(({ id }) => id === program?.id);
+    if (!historicalRecord || !historicalProgram || historicalRecord.type !== record.type) continue;
+    // Substance changed at this point in history: older snapshots cannot help.
+    if (applicabilitySubstance(historicalRecord) !== currentSubstance) continue;
+    let indexes = historicalScopeIndexes.get(snapshot);
+    if (!indexes) historicalScopeIndexes.set(snapshot, indexes = new Map());
+    if (!indexes.has(historicalProgram)) indexes.set(historicalProgram, createApplicabilityScopeIndex(snapshot.resources, historicalProgram));
+    const scopeIndex = indexes.get(historicalProgram);
+    for (const legacyDecisionScope of [false, true]) {
+      for (const legacyBroadScope of [false, true]) {
+        for (const legacyResourceProjection of [false, true]) {
+          if (revisionsMatch("applicability-scope", review.scopeRevision, applicabilityScopeRevision(
+            historicalRecord, historicalProgram, snapshot.resources, snapshot.model,
+            { legacyDecisionScope, legacyBroadScope, legacyResourceProjection, scopeIndex }
+          ))) return remember(true);
+        }
+      }
+    }
+  }
+  return remember(false);
 }
 
 function historicalScopedReviewMatches(stored, record, program, resources, model, root, current) {

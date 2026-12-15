@@ -62,6 +62,7 @@ import {
 import { validateWorkflowHistoryIntegrity } from "./workflow-history-integrity.js";
 import { occurrenceMemberExceptionIsValid } from "./obligation-members.js";
 import { calculateRevision, displayRevision, revisionDigest, revisionsMatch } from "./revisions.js";
+import { contentMatchesApproval, interimChangeIssues, interimRatificationDays, unratifiedInterimChanges } from "./interim-changes.js";
 
 let fingerprintFileReadObserver = null;
 
@@ -282,6 +283,7 @@ async function validateWorkspaceUnmeasured(input, options) {
       }
     }
     validateIndependentApproval(record, byId, displayPath, diagnostics);
+    validateInterimChanges(record, byId, loaded.workspace, displayPath, diagnostics);
     validateCompletedObligationEvent(record, byId, loaded.model, displayPath, diagnostics);
     validateActionObligationRule(record, byId, displayPath, diagnostics);
     validateImplementedControlSchedules(record, obligationsByControl, byId, new Date().toISOString(), displayPath, diagnostics);
@@ -2475,6 +2477,19 @@ function validateReportingRouteBinding(record, loaded, path, diagnostics) {
   }
 }
 
+function validateInterimChanges(record, byId, workspace, path, diagnostics) {
+  const { errors } = interimChangeIssues(record, byId, { timezone: workspace?.timezone });
+  for (const message of errors) diagnostics.push(error("invalid-interim-change", path, message));
+  if (errors.length) return;
+  for (const change of unratifiedInterimChanges([record], { limitDays: interimRatificationDays(workspace), asOf: currentCalendarDate(workspace?.timezone || "UTC") })) {
+    if (change.overdue) diagnostics.push(warning(
+      "interim-change-unratified",
+      path,
+      `Interim change ${change.version} approved on ${change.approvedOn} has waited ${change.ageDays} days for ratification (limit ${change.limitDays}). Ratify it at the next oversight review: npx filegrc interim-changes --json.`
+    ));
+  }
+}
+
 async function validateApprovalBinding(record, model, root, path, diagnostics) {
   const bindingFields = contentBindingFields(record, model);
   for (const binding of bindingFields) {
@@ -2495,6 +2510,9 @@ async function validateContentBinding(record, model, root, path, diagnostics, bi
     }
   }
   const expected = record[bindingField];
+  // Management may change approved text between independent approvals. The
+  // text then matches the latest interim change instead of the approval.
+  if (contentMatchesApproval(record, actual, bindingField)) return;
   const paths = [...new Set([...Object.keys(actual), ...Object.keys(expected)])].sort();
   const invalid = paths.filter((item) => (
     !revisionDigest("content", expected[item])
@@ -2504,7 +2522,7 @@ async function validateContentBinding(record, model, root, path, diagnostics, bi
     diagnostics.push(error(
       "approval-content-changed",
       path,
-      `${label} content no longer matches ${invalid.map((item) => `data/${item}`).join(", ")}. Move the record to draft or in-review, review the change, then approve and activate it again.`
+      `${label} content no longer matches ${invalid.map((item) => `data/${item}`).join(", ")}. Record the change as an interim change approved by management (npx filegrc interim-changes record ${record.id}), or move the record to draft or in-review, review the change, then approve and activate it again.`
     ));
   }
 }

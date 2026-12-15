@@ -10,6 +10,7 @@ import { revisionsMatch } from "./revisions.js";
 import { substantiveMarkdown, openPlaceholderCount } from "./content-readiness.js";
 import { sourcePreparationFacts } from "./source-coverage.js";
 import { currentPartyPeople, partiesIndependent } from "./parties.js";
+import { revisionMatchesApproval } from "./interim-changes.js";
 import { preparationEvidenceIssues } from "./preparation-evidence.js";
 import { personWasActiveOn } from "./soc2.js";
 import { currentCalendarDate } from "./time.js";
@@ -49,7 +50,7 @@ async function approvedProcedure(loaded, record, asOf, byId) {
     try {
       const text = await readFile(resolveDataPath(loaded.root, path), "utf8");
       return substantiveMarkdown(text) && !openPlaceholderCount(text)
-        && revisionsMatch("content", contentRevision(text), record.approvedContentRevisions[path]);
+        && revisionMatchesApproval(record, path, contentRevision(text));
     } catch (error) { if (error.code === "ENOENT") return false; throw error; }
   }));
   return matches.length > 0 && matches.every(Boolean);
@@ -330,5 +331,5 @@ export function activationPrerequisiteMessage(readiness) {
     const groups = readiness.stages.find(({ id }) => id === "controls")?.items.filter(({ preparationChecks, status }) => preparationChecks && status === "action") || [];
     return `Finish the current operating preparation before the next activation: ${groups.map(({ title }) => title).join("; ")}. Keep existing activation dates and historical Control oversight. Run npx filegrc program-readiness --json for the specific missing facts, records and commands.`;
   }
-  return "Complete the current Control collection review before Program Content Activation.";
+  return "Complete the current Program schedule set review (review-collection obligation) before Program Content Activation.";
 }

@@ -713,6 +713,12 @@
           "format": "timezone",
           "label": "Timezone"
         },
+        "interimChangeRatificationDays": {
+          "type": "integer",
+          "minimum": 1,
+          "label": "Days to ratify an interim change",
+          "description": "How long an interim change to approved Policy, Document or Training text may wait for independent ratification before readiness warns. Default 120."
+        },
         "description": {
           "type": "string",
           "label": "Description",
@@ -1674,6 +1680,22 @@
               "retired"
             ]
           },
+          "allowedWhen": {
+            "status": [
+              "approved",
+              "active",
+              "superseded",
+              "retired"
+            ]
+          },
+          "managed": true
+        },
+        "interimChanges": {
+          "type": "array",
+          "items": "object",
+          "itemObjectType": "interim-change",
+          "label": "Interim changes",
+          "description": "Changes to the approved text that management approved between independent approvals. Each entry takes effect on its approval date and binds the exact Markdown revision. The independent approval above is not rewritten. Someone independent of the owner ratifies each entry later, usually at the next oversight review.",
           "allowedWhen": {
             "status": [
               "approved",
@@ -3934,6 +3956,22 @@
           },
           "managed": true
         },
+        "interimChanges": {
+          "type": "array",
+          "items": "object",
+          "itemObjectType": "interim-change",
+          "label": "Interim changes",
+          "description": "Changes to the approved text that management approved between independent approvals. Each entry takes effect on its approval date and binds the exact Markdown revision. The independent approval above is not rewritten. Someone independent of the owner ratifies each entry later, usually at the next oversight review.",
+          "allowedWhen": {
+            "status": [
+              "approved",
+              "active",
+              "superseded",
+              "retired"
+            ]
+          },
+          "managed": true
+        },
         "statusTransition": {
           "type": "object",
           "objectType": "status-transition",
@@ -4647,6 +4685,22 @@
               "retired"
             ]
           },
+          "allowedWhen": {
+            "status": [
+              "approved",
+              "active",
+              "superseded",
+              "retired"
+            ]
+          },
+          "managed": true
+        },
+        "interimChanges": {
+          "type": "array",
+          "items": "object",
+          "itemObjectType": "interim-change",
+          "label": "Interim changes",
+          "description": "Changes to the approved text that management approved between independent approvals. Each entry takes effect on its approval date and binds the exact Markdown revision. The independent approval above is not rewritten. Someone independent of the owner ratifies each entry later, usually at the next oversight review.",
           "allowedWhen": {
             "status": [
               "approved",
@@ -10688,6 +10742,55 @@
       "keyFormat": "data-path",
       "additionalProperties": {
         "type": "string"
+      }
+    },
+    "interim-change": {
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "approvedByIds",
+        "approvedOn",
+        "contentRevisions",
+        "summary"
+      ],
+      "properties": {
+        "version": {
+          "type": "string",
+          "label": "Version"
+        },
+        "approvedByIds": {
+          "type": "array",
+          "items": "id",
+          "relation": [
+            "person"
+          ],
+          "label": "Approved by"
+        },
+        "approvedOn": {
+          "type": "date",
+          "label": "Approved on"
+        },
+        "contentRevisions": {
+          "type": "object",
+          "objectType": "content-revisions",
+          "label": "Content revisions"
+        },
+        "summary": {
+          "type": "string",
+          "label": "What changed"
+        },
+        "ratifiedByIds": {
+          "type": "array",
+          "items": "id",
+          "relation": [
+            "person"
+          ],
+          "label": "Ratified by"
+        },
+        "ratifiedOn": {
+          "type": "date",
+          "label": "Ratified on"
+        }
       }
     },
     "external-attendee": {

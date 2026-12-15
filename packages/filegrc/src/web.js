@@ -2111,7 +2111,7 @@ function renderProgramActivation(complete = false) {
     ? '<a class="button primary" href="#/stage/run">Continue to Step 4</a>'
     : state.readOnly ? '' : '<button class="button primary" type="button" data-review-program-activation ' + (candidates.length ? '' : 'disabled') + '>Activate approved content</button>';
   return '<section id="program-content-cutover" class="policy-activation program-activation"><div class="evidence-map-head"><div><p class="kicker">Finish Step 3</p><h2>Activation</h2><p>' + (complete
-    ? 'The Control collection review is current and required program content is active.'
+    ? 'Required program content is active.'
     : 'Put approved Policies, Documents, and Training into use together. Review the selection, activation Person, and effective date before confirming.') + '</p></div><div class="evidence-map-actions">' + action + '</div></div><p class="activation-summary">' + assessments.length + ' content ' + pluralize('record', assessments.length) + ' · ' + active + ' active' + (unavailable ? ' · ' + unavailable + ' cannot activate yet' : '') + (gaps ? ' · ' + gaps + ' ' + pluralize('gap', gaps) + ' to review' : '') + '</p>' + (assessments.length
     ? '<details class="activation-details"><summary>Review content and readiness gaps</summary><div class="policy-activation-grid">' + documentActivationCards() + policyActivationCards() + '</div></details>'
     : '<p>Approve the required program content in Step 2 before activation.</p>') + '</section>';
@@ -2451,7 +2451,15 @@ function renderOperatingPreparation() {
   }).join('');
 }
 
+// Activation does not wait for the Control collection review, so its panel is
+// shown beside the review work whenever preparation allows activation.
 function renderFinishStepThree() {
+  const html = renderFinishStepThreeReview();
+  if (state.programReadiness?.preparationReady === false || html.includes('id="program-content-cutover"')) return html;
+  return html + renderProgramActivation();
+}
+
+function renderFinishStepThreeReview() {
   const readiness = state.programReadiness;
   const stage = readiness?.stages?.find(({ id }) => id === "controls");
   const items = stage?.items || [];

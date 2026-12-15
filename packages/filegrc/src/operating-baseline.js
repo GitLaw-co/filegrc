@@ -7,6 +7,7 @@ import { substantiveMarkdown, openPlaceholderCount } from "./content-readiness.j
 import { preparationEvidenceIssues } from "./preparation-evidence.js";
 import { personWasActiveOn } from "./soc2.js";
 import { currentPartyPeople, partiesIndependent } from "./parties.js";
+import { approvedContentCandidates } from "./interim-changes.js";
 import { programComponents, recordBelongsToProgram } from "./program.js";
 import { selectScopedCollectionRecords } from "./collection-scope.js";
 import { planObligations } from "./obligations.js";
@@ -167,7 +168,7 @@ export async function assessProgramBaseline(loaded, program, controls, asOf, mak
       const missing = [];
       for (const subject of operatingSubjects) {
         const subjectCurrent = subject.approvedOn && subject.approvedOn <= asOf
-          && await currentProcedureContent(loaded, subject, subject.approvedContentRevisions);
+          && (await Promise.all(approvedContentCandidates(subject).map((revisions) => currentProcedureContent(loaded, subject, revisions)))).some(Boolean);
         for (const personId of subjectPopulations.find(({ subjectId }) => subjectId === subject.id).personIds) {
           const eligible = candidates.filter((candidate) => valid(candidate) && candidate.personId === personId && candidate.subjectResourceIds?.includes(subject.id));
           let accepted;

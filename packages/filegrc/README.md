@@ -242,6 +242,43 @@ results or scoped exports. It does not extend raw log retention or restore delet
 customer content. Keep those source retention decisions separate and use normal
 independent review when a new category, purpose or period is needed.
 
+## Interim changes and review validity
+
+**Interim changes.** An approved Policy, Document or Training record keeps its independent approval (`approverIds`, `approvedOn`, `approvedContentRevisions`) exactly as given. When management changes the text between independent approvals, record the change instead of moving the record back to draft:
+
+```bash
+# edit the Markdown, then
+npx filegrc interim-changes record <id> --approved-by PERSON_ID --change "what changed" --preview
+npx filegrc interim-changes record <id> --approved-by PERSON_ID --change "what changed" --yes
+```
+
+This appends `{ version, approvedByIds, approvedOn, contentRevisions, summary }` to `interimChanges`. The approver may be the owner. The change is in force from `approvedOn`, which must be today. Validation passes when the text matches the independent approval or the latest interim change. A later independent approval covers every interim change dated before it.
+
+Someone independent of the owner ratifies the open changes, usually in one sitting at an oversight review:
+
+```bash
+npx filegrc interim-changes --json                                  # what waits
+npx filegrc interim-changes ratify --ratified-by PERSON_ID --preview
+npx filegrc interim-changes ratify --ratified-by PERSON_ID --yes
+```
+
+`program-readiness --json` lists them under `interimChanges`. A change unratified after 120 days (set `interimChangeRatificationDays` on the Workspace to change it) is a warning, not an error. The Data Retention Schedule keeps its exact whole-schedule approval, and an acknowledgement stays bound to the text the person read.
+
+**Review validity.** A schedule set review and an applicability review stay valid for 12 months from `reviewedOn` while the substance is unchanged:
+
+| Review | Substance |
+|---|---|
+| Schedule set (Obligations) | Each schedule's status, activity, owner, recurrence, window, start and end, scope and template; its rules' recurrence, window, selector and effective time; the people its owners resolve to |
+| Control applicability | Statement, owners, whether it applies |
+| Requirement applicability | Framework, reference, description |
+| Commitment applicability | Kind, statement, customer-facing, owners, whether it applies |
+| Complementary Control applicability | Responsible party, statement, vendor, whether it applies |
+| Source Coverage decision | Source family, coverage kind, Component, scope, excluded population, owners |
+
+Status flips, added links (Systems, Requirements, Controls, Policies, retention rows), procedure text and evidence do not reopen a review. FileGRC first proves the stored hash against the Git snapshot it was made on, then compares the substance then and now. A stored review is never rewritten. Other collection reviews already record that setup was done and do not go stale on field changes; the Data Retention Schedule approval stays exact.
+
+**Activation.** `activate-content` needs the operating preparation and a current schedule set review. It does not wait for the Control collection review.
+
 ## Complete Work Queue
 
 `filegrc obligations --json` preserves the obligation-only `items` and `counts`

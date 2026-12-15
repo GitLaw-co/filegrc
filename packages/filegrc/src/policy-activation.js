@@ -83,12 +83,15 @@ export async function planPolicyActivation(input = process.cwd(), options = {}) 
   };
 }
 
+// Activation puts approved content into force. It needs the operating
+// preparation and the reviewed schedule set that the content will start. It
+// does not need the Control collection review: that review is about the
+// Controls, and stays a separate readiness item.
 function controlOversightComplete(loaded, readiness) {
   if (readiness.preparationReady === false) return false;
   if (!modelSupports(loaded.model, "control-collection-oversight") || !readiness.scope.controlIds.length) return true;
   if (modelSupports(loaded.model, "schedule-set-review") && readiness.stages.find(({ id }) => id === "controls")?.items.find(({ id }) => id === "collection-review-obligation")?.status !== "complete") return false;
-  return readiness.stages.find(({ id }) => id === "controls")?.items
-    .find(({ id }) => id === "collection-review-control")?.status === "complete";
+  return true;
 }
 
 export async function activatePolicies(input = process.cwd(), options = {}) {

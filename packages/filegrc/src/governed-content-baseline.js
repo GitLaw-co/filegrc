@@ -8,6 +8,7 @@ import { resolveDataPath } from "./paths.js";
 import { modelSupports } from "../model/index.js";
 import { calculateRevision, revisionDigest, revisionsMatch } from "./revisions.js";
 import { partiesIndependent, partyPeople } from "./parties.js";
+import { approvedContentCandidates } from "./interim-changes.js";
 import { personWasActiveOn } from "./soc2.js";
 import { parseCalendarDate } from "./recurrence.js";
 
@@ -342,9 +343,11 @@ export function governedApprovalContentMatches(loaded, record) {
   const source = governedContentSource(loaded, record);
   const entries = markdownEntries(source.loaded.model, record);
   if (!entries.length || Object.keys(record.approvedContentRevisions || {}).length !== entries.length) return false;
-  return entries.every(({ path }) => {
+  // The text may also match the latest interim change approved by management
+  // since the independent approval.
+  return approvedContentCandidates(record).some((revisions) => entries.every(({ path }) => {
     const text = governedMarkdownSource(loaded, record, path);
     return typeof text === "string"
-      && revisionsMatch("content", record.approvedContentRevisions?.[path], calculateRevision("content", text));
-  });
+      && revisionsMatch("content", revisions[path], calculateRevision("content", text));
+  }));
 }

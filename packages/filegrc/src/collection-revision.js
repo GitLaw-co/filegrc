@@ -15,6 +15,8 @@ import { reviewHistoricalWorkspace, reviewHistoryCommits, reviewHistoryContext }
 import { resolveProgram } from "./program.js";
 import { currentPartyPeople, queueOwnerPeople } from "./parties.js";
 import { markdownEntries } from "./resource-markdown.js";
+import { reviewWithinValidity } from "./review-substance.js";
+import { currentCalendarDate } from "./time.js";
 import { CALCULATED_REVISION_FIELDS, CALCULATED_REVISION_MAP_FIELDS, calculateRevision, canonicalCalculatedRevision, revisionDigest, revisionsMatch } from "./revisions.js";
 
 export function collectionRevision(loaded, resourceType, options = {}) {
@@ -77,8 +79,12 @@ export function collectionReviewDecisionMatches(loaded, resourceType, review, re
     // Preserve exact historical approval binding, then compare current schedule
     // design without incidental approval-date changes on governed content.
     const currentDesign = scheduleSetWithoutExcludedWithdrawals(loaded, historical, review);
-    return revisionsMatch("collection", collectionRevision(currentDesign, "obligation", options),
-      collectionRevision(historical, "obligation", { program, historicalCommit: review.scopeRevision }));
+    if (revisionsMatch("collection", collectionRevision(currentDesign, "obligation", options),
+      collectionRevision(historical, "obligation", { program, historicalCommit: review.scopeRevision }))) return true;
+    // The review is proven against the snapshot it was made on. It stays valid
+    // for twelve months while every schedule's owner, cadence and coverage are
+    // what the reviewer saw.
+    return scheduleSubstanceUnchanged(currentDesign, historical, review, options, program);
   }
   if (resourceType === "retention-schedule-item" && loaded.model.resources["retention-application"]) {
     if (collectionRevisionMatches(loaded, resourceType, review.collectionRevision, options)) return true;
@@ -100,6 +106,23 @@ export function collectionReviewDecisionMatches(loaded, resourceType, review, re
     return loaded.resources.some((record) => record.id === id && record.status === "active");
   }
   return collectionRevisionMatches(loaded, resourceType, review.collectionRevision, options);
+}
+
+function scheduleSubstanceUnchanged(loaded, historical, review, options, historicalProgram, obligationIds) {
+  const asOf = options.asOf || currentCalendarDate(loaded.workspace?.timezone || "UTC");
+  if (!reviewWithinValidity(review.reviewedOn, asOf)) return false;
+  const scope = obligationIds ? { obligationIds } : {};
+  const { asOf: _asOf, currentRevision: _currentRevision, ...currentOptions } = options;
+  return revisionsMatch("collection",
+    collectionRevision(loaded, "obligation", { ...currentOptions, ...scope, substance: true }),
+    collectionRevision(historical, "obligation", { program: historicalProgram, historicalCommit: review.scopeRevision, ...scope, substance: true }));
+}
+
+// One schedule row is unchanged for a reviewer when its exact reviewed facts
+// still hold, or its substance holds within the review's twelve months.
+export function scheduleRowSubstanceUnchanged(loaded, historical, review, programId, obligationId, asOf) {
+  const historicalProgram = historical.resources.find((record) => record.type === "program" && record.id === programId);
+  return Boolean(historicalProgram) && scheduleSubstanceUnchanged(loaded, historical, review, { programId, asOf }, historicalProgram, [obligationId]);
 }
 
 function originalCollectionReviewMatches(loaded, resourceType, review, options) {
@@ -225,7 +248,8 @@ function calculateCollectionRevisionUncached(loaded, resourceType, options, lega
     legacyGovernedLifecycleMetadata: options.legacyGovernedLifecycleMetadata,
     retentionRuleSemantics: options.retentionRuleSemantics,
     legacyScheduleApprovalDates: options.legacyScheduleApprovalDates,
-    obligationIds: options.obligationIds
+    obligationIds: options.obligationIds,
+    substance: options.substance
   })
     .map((input) => [input.record.id, input]));
   const authoritativeSource = loaded.resources.find(({ id }) => id === options.authoritativeSourceId);
@@ -265,7 +289,9 @@ function calculateCollectionRevisionUncached(loaded, resourceType, options, lega
       })
     }))
     .sort((left, right) => left.id.localeCompare(right.id));
-  const scopeFacts = collectionScopeRevisionFacts(loaded, resourceType, program, {
+  // Which schedules belong to the Program is checked against the reviewed
+  // population. The Program's Control and Policy lists are not schedule substance.
+  const scopeFacts = options.substance ? { programId: program?.id ?? null } : collectionScopeRevisionFacts(loaded, resourceType, program, {
     historicalReviewMetadata: options.historicalReviewMetadata
   });
   const workspaceScope = scopeFactsInput === "source" ? scopeFacts : canonicalScopeFacts(scopeFacts);

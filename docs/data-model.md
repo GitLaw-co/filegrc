@@ -390,6 +390,18 @@ Allows dynamic keys whose values are string.
 
 Key format: `data-path`.
 
+### `interim-change`
+
+| Property | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `version` | string | Yes | Version |
+| `approvedByIds` | array of id | Yes | Approved by References: `person` |
+| `approvedOn` | date | Yes | Approved on |
+| `contentRevisions` | object (`content-revisions`) | Yes | Content revisions |
+| `summary` | string | Yes | What changed |
+| `ratifiedByIds` | array of id | No | Ratified by References: `person` |
+| `ratifiedOn` | date | No | Ratified on |
+
 ### `external-attendee`
 
 | Property | Type | Required | Notes |
@@ -1249,6 +1261,7 @@ Markdown companions:
 | `trainingIds` | array of id | No | Related training References: `training` |
 | `classificationId` | id | No | Classification References: `classification` |
 | `approvedContentRevisions` | object (`content-revisions`) | Conditional | Approved content revisions Managed by filegrc. Required when `status` is one of `approved`, `active`, `superseded`, `retired`. Allowed when `status` is one of `approved`, `active`, `superseded`, `retired`. |
+| `interimChanges` | array of object (`interim-change`) | No | Interim changes Managed by filegrc. Allowed when `status` is one of `approved`, `active`, `superseded`, `retired`. |
 | `activatedOn` | date | Conditional | Activation date Required when `activationBasis` is `recorded`. Allowed when `status` is one of `active`, `superseded`, `retired`. |
 | `activationBasis` | enum | Conditional | Activation basis Values: `recorded`, `historical` Required when `status` is `active`. Allowed when `status` is one of `active`, `superseded`, `retired`. |
 | `activatedByIds` | array of id | Conditional | Activated by References: `person` Required when `activationBasis` is `recorded`. Allowed when `activationBasis` is `recorded`. |
@@ -1295,6 +1308,7 @@ Markdown companions:
 | `acknowledgementRequired` | boolean | No |  |
 | `ownerIds` | array of id | Yes | Owners Relation group: `accountable-party`. References: `person`, `team`, `appointment` |
 | `approvedContentRevisions` | object (`content-revisions`) | Conditional | Approved content revisions Managed by filegrc. Required when `status` is one of `approved`, `active`, `superseded`, `retired`. Allowed when `status` is one of `approved`, `active`, `superseded`, `retired`. |
+| `interimChanges` | array of object (`interim-change`) | No | Interim changes Managed by filegrc. Allowed when `status` is one of `approved`, `active`, `superseded`, `retired`. |
 | `statusTransition` | object (`status-transition`) | Conditional | Required when `status` is one of `superseded`, `retired`. Allowed when `status` is one of `superseded`, `retired`. |
 | `programRole` | enum | No | Program role Values: `required`, `conditional`, `alternative`, `supporting` |
 | `proposedEffectiveOn` | date | No | Proposed effective date Allowed when `status` is one of `draft`, `in-review`, `approved`. |
@@ -1463,6 +1477,7 @@ Markdown companions:
 | `effectiveOn` | date | Conditional | Required when `status` is `active`. Allowed when `status` is one of `active`, `superseded`, `retired`. |
 | `approvedOn` | date | Conditional | Required when `status` is one of `approved`, `active`, `superseded`, `retired`. Allowed when `status` is one of `approved`, `active`, `superseded`, `retired`. |
 | `approvedContentRevisions` | object (`content-revisions`) | Conditional | Approved content revisions Managed by filegrc. Required when `status` is one of `approved`, `active`, `superseded`, `retired`. Allowed when `status` is one of `approved`, `active`, `superseded`, `retired`. |
+| `interimChanges` | array of object (`interim-change`) | No | Interim changes Managed by filegrc. Allowed when `status` is one of `approved`, `active`, `superseded`, `retired`. |
 | `activatedOn` | date | Conditional | Activation date Required when `activationBasis` is `recorded`. Allowed when `status` is one of `active`, `superseded`, `retired`. |
 | `activationBasis` | enum | Conditional | Activation basis Values: `recorded` Required when `status` is `active`. Allowed when `status` is one of `active`, `superseded`, `retired`. |
 | `activatedByIds` | array of id | Conditional | Activated by References: `person` Required when `activationBasis` is `recorded`. Allowed when `activationBasis` is `recorded`. |
@@ -2984,6 +2999,7 @@ Record Markdown: available when needed as an implicit companion file.
 | `dataModelVersion` | string | Yes | Data model version |
 | `organizationName` | string | Yes | Organization |
 | `timezone` | string (timezone) | Yes | Timezone |
+| `interimChangeRatificationDays` | integer | No | Days to ratify an interim change Minimum: `1`. |
 | `description` | string | No | Description |
 | `brandName` | string | No | Sidebar name |
 | `brandSubtitle` | string | No | Sidebar subtitle |

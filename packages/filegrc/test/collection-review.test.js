@@ -72,7 +72,7 @@ test("historical Policies, Documents, and Obligations do not add people to the c
 const execute = promisify(execFile);
 const cli = fileURLToPath(new URL("../bin/filegrc.js", import.meta.url));
 
-test("blocks Control collection oversight before the rest of Step 3 is complete", async (context) => {
+test("blocks Control collection oversight, but not content activation, before the rest of Step 3 is complete", async (context) => {
   const root = await mkdtemp(join(tmpdir(), "filegrc-control-review-gate-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   await makeComprehensiveWorkspace(root, "11");
@@ -96,20 +96,18 @@ test("blocks Control collection oversight before the rest of Step 3 is complete"
     scaffoldCollectionReview(root, { resourceType: "control" }),
     /before recording the Control collection review/
   );
+  // Content activation does not wait for the Control collection review.
   const documentScaffold = await scaffoldDocumentActivation(root);
-  assert.equal(documentScaffold.available, false);
-  assert.match(documentScaffold.message, /Control collection review/);
+  assert.doesNotMatch(documentScaffold.message, /Control collection review/);
   const policyScaffold = await scaffoldPolicyActivation(root);
-  assert.equal(policyScaffold.available, false);
-  assert.match(policyScaffold.message, /Control collection review/);
+  assert.doesNotMatch(policyScaffold.message, /Control collection review/);
   await assert.rejects(
     execute(process.execPath, [cli, "review-collection", "control", "--scaffold", "--root", root]),
     /before recording the Control collection review/
   );
   for (const command of ["activate-content", "activate-policies"]) {
     const cliScaffold = JSON.parse((await execute(process.execPath, [cli, command, "--scaffold", "--root", root])).stdout);
-    assert.equal(cliScaffold.available, false, command);
-    assert.match(cliScaffold.message, /Control collection review/, command);
+    assert.doesNotMatch(cliScaffold.message, /Control collection review/, command);
   }
 });
 
@@ -727,8 +725,15 @@ test("allows Control review before approved Document and Training activation and
   )));
   assert.equal(beforeItems.find(({ id }) => id === "collection-review-control")?.status, "action");
   for (const id of [`document-${schedule.id}`, `training-${training.id}`]) {
-    assert.equal(beforeItems.find((item) => item.id === id)?.status, "blocked", id);
+    const item = beforeItems.find((candidate) => candidate.id === id);
+    assert.equal(item?.status, "action", id);
+    assert.doesNotMatch(item.message, /Control collection review/, "activation does not wait for the Control collection review");
   }
+  // The Control collection review is still open, and approved content can
+  // already be activated: activation is about the content, not that review.
+  const earlyActivation = JSON.parse((await execute(process.execPath, [cli, "activate-content", "--scaffold", "--root", root])).stdout);
+  assert.equal(earlyActivation.available, true, earlyActivation.message);
+  assert.doesNotMatch(earlyActivation.message, /Control collection review/);
   assert.equal((await scaffoldCollectionReview(root, { resourceType: "control" })).decision, "complete");
   const cliControlScaffold = JSON.parse((await execute(process.execPath, [
     cli, "review-collection", "control", "--scaffold", "--root", root
