@@ -23,6 +23,7 @@ import { STATUS_WORD_FUNCTIONS, STATUS_WORDS } from "./status-words.js";
 import { SITE_STATUS_FUNCTIONS } from "./site-status.js";
 import { actionAgentLine, AGENT_ACTIVITY_FUNCTIONS, agentActivityPanel } from "./agent-activity.js";
 import { CONTROL_PASS_RULE_FUNCTIONS } from "./control-pass-rules.js";
+import { SESSION_STYLES, wireSessionForm } from "./session-page.js";
 import { ACTION_PRIORITY_ORDER, ACTION_STATUS_FUNCTIONS, actionTaskStatus, blocksStartLabel, SHORT_MONTHS } from "./action-status.js";
 
 export function dashboardProgramReadiness(programReadiness = {}) {
@@ -670,7 +671,7 @@ const NAV_GROUPS = ${JSON.stringify(NAV_GROUPS)};
 const NAV_ICONS = ${JSON.stringify(NAV_ICONS)};
 const ACTION_PRIORITY_ORDER = ${JSON.stringify(ACTION_PRIORITY_ORDER)};
 const SHORT_MONTHS = ${JSON.stringify(SHORT_MONTHS)};
-${[...STATUS_WORD_FUNCTIONS, ...CONTROL_AREA_FUNCTIONS, ...ACTION_STATUS_FUNCTIONS, ...SITE_STATUS_FUNCTIONS, ...AGENT_ACTIVITY_FUNCTIONS, ...CONTROL_PASS_RULE_FUNCTIONS].map((fn) => fn.toString()).join("\n")}
+${[...STATUS_WORD_FUNCTIONS, ...CONTROL_AREA_FUNCTIONS, ...ACTION_STATUS_FUNCTIONS, ...SITE_STATUS_FUNCTIONS, ...AGENT_ACTIVITY_FUNCTIONS, ...CONTROL_PASS_RULE_FUNCTIONS, wireSessionForm].map((fn) => fn.toString()).join("\n")}
 const STAGE_PAGE_SUMMARIES = ${JSON.stringify({
   ...RESOURCE_PAGE_SUMMARIES,
   "utility:evidence-sources": "Check that each Control has an authoritative, retrievable evidence source.",
@@ -785,6 +786,7 @@ function render() {
   else if (route.name === "home") renderHome(main);
   else if (route.name === "actions") renderServerPage(main, route, "/actions?" + withFragment(route.params));
   else if (route.name === "acknowledgements") renderServerPage(main, route, "/acknowledgements?" + withFragment(route.params));
+  else if (route.name === "session") renderServerPage(main, route, "/session?" + withFragment(route.params));
   else if (route.name === "help") renderServerPage(main, route, "/faq" + (route.slug ? "/" + encodeURIComponent(route.slug) : "") + "?fragment=1");
   else if (route.name === "stage") renderStageOverview(main, route.stageId, route.params);
   else if (route.name === "policies") renderPoliciesPage(main, route.params);
@@ -821,7 +823,7 @@ function normalizeAppState(next) {
 }
 
 function blockingStateSections(route) {
-  if (route.name === "home" || route.name === "actions" || route.name === "acknowledgements" || route.name === "help") return [];
+  if (route.name === "home" || route.name === "actions" || route.name === "session" || route.name === "acknowledgements" || route.name === "help") return [];
   if (route.name === "repository") return ["repository"];
   if (route.name === "list" && ["requirement", "control", "commitment", "complementary-control"].includes(route.type)) return ["program"];
   if (route.name === "detail" && ["program", "requirement", "control", "commitment", "complementary-control"].includes(route.type)) return ["program"];
@@ -921,6 +923,7 @@ function parseRoute() {
   if (parts.length === 1 && parts[0] === "organization") return { name: "organization" };
   if (parts.length === 1 && parts[0] === "repository") return { name: "repository" };
   if (parts.length === 1 && parts[0] === "actions" && document.body.dataset.actionsHref) return { name: "actions", params: new URLSearchParams(query) };
+  if (parts.length === 1 && parts[0] === "session" && document.body.dataset.actionsHref) return { name: "session", params: new URLSearchParams(query) };
   if (parts.length === 1 && parts[0] === "acknowledgements" && document.body.dataset.acknowledgementsHref) return { name: "acknowledgements", params: new URLSearchParams(query) };
   if (parts[0] === "help" && parts.length <= 2 && document.body.dataset.helpHref) return { name: "help", slug: parts[1] || "", params: new URLSearchParams(query) };
   return { name: "missing" };
@@ -963,7 +966,7 @@ function navLink(link, route) {
     if (!served) return null;
     if (!href) href = served;
     current = link.route ? route.name === link.route : false;
-    if (link.server === "actionsHref") {
+    if (link.route === "actions") {
       const waiting = state.actionSummary?.counts?.waiting;
       if (waiting) count = '<span class="sidebar-action-count" aria-label="' + waiting + ' waiting for your decision">' + waiting + '</span>';
     }
@@ -1000,6 +1003,8 @@ function topbar(route) {
     ? "Dashboard"
     : route.name === "actions"
       ? "Actions"
+    : route.name === "session"
+      ? "Session"
     : route.name === "acknowledgements"
       ? "My policies and training"
     : route.name === "help"
@@ -1459,6 +1464,7 @@ function paintServerPage(main, route, page) {
   main.innerHTML = '<div class="page server-page">' + page.html + '</div>';
   if (route.name === "actions") wireActionsPage(main, route);
   if (route.name === "acknowledgements") wireAcknowledgementsPage(main, route);
+  if (route.name === "session") wireSessionPage(main, route);
   // In-page links in a help article or a policy (#section) scroll instead of changing the app route.
   if (route.name === "help" || route.name === "acknowledgements") {
     main.querySelector(".help-article, .ack-reader")?.addEventListener("click", (event) => {
@@ -1482,6 +1488,28 @@ function wireAcknowledgementsPage(main, route) {
       renderServerPage(main, route, "/acknowledgements", { method: "POST", body, headers: { accept: "text/html", "content-type": "application/x-www-form-urlencoded" } });
     });
   }
+}
+
+// Approving posts in the background and paints the page with what was saved
+// and what was refused. The button that was pressed is sent with the form.
+function wireSessionPage(main, route) {
+  wireSessionForm(main);
+  const form = main.querySelector("form.session-form");
+  form?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const body = new URLSearchParams(new FormData(form));
+    if (event.submitter?.name) body.set(event.submitter.name, event.submitter.value);
+    body.set("fragment", "1");
+    setButtonBusy(event.submitter || form.querySelector("button[type=submit]"), true, "Saving");
+    renderServerPage(main, route, "/session", { method: "POST", body, headers: { accept: "text/html", "content-type": "application/x-www-form-urlencoded" } });
+  });
+  // In-page links (the list of refused items) scroll instead of changing the app route.
+  main.querySelector(".session-page")?.addEventListener("click", (event) => {
+    const id = event.target.closest('a[href^="#session-"]')?.getAttribute("href").slice(1);
+    if (!id) return;
+    event.preventDefault();
+    main.querySelector("#" + CSS.escape(id))?.scrollIntoView({ block: "start" });
+  });
 }
 
 function wireActionsPage(main, route) {
@@ -8814,7 +8842,7 @@ async function fetchJson(url, options) { const response = await localFetch(url, 
 function esc(value) { return String(value ?? "").replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]); }
 `;
 
-export const APP_STYLES = String.raw`
+export const APP_STYLES = SESSION_STYLES + String.raw`
 .hosted-automation-hero{position:relative;display:grid;grid-template-columns:minmax(0,1fr) 220px;gap:32px;overflow:hidden;margin:24px 0;padding:32px;border:1px solid #3838be;border-radius:16px;color:#fff;background:radial-gradient(ellipse at 95% 0%,rgba(96,113,255,.4),transparent 60%),linear-gradient(135deg,#0000a5 0%,#000070 48%,#000035 100%);box-shadow:0 12px 32px rgba(0,0,112,.2)}.hosted-automation-hero .kicker{color:#bfc9ff}.hosted-automation-hero h2{margin:10px 0 14px;color:#fff;font:500 clamp(30px,3vw,42px)/1.1 Georgia,serif;letter-spacing:-.025em}.hosted-automation-hero p{color:#dce2ff;font-size:13px;line-height:1.65}.hosted-automation-hero .hosted-automation-lead{max-width:650px;font-size:16px;color:#fff}.hosted-automation-details{align-self:center;padding-left:24px;border-left:1px solid rgba(255,255,255,.24)}.hosted-automation-hero .hosted-automation-price{margin:0;color:#fff;font:500 34px/1.2 Georgia,serif}.hosted-automation-price span{display:block;margin-top:8px;font:600 11px/1.5 Inter,system-ui,sans-serif}.hosted-automation-details small{display:block;color:#c2caff;font-size:11px;line-height:1.6}.hosted-automation-actions{display:flex;flex-wrap:wrap;gap:10px;margin:20px 0}.hosted-automation-hero .hosted-automation-primary{border-color:#fff;background:#fff;color:#000070;box-shadow:0 3px 12px rgba(0,0,0,.15)}.hosted-automation-hero .hosted-automation-secondary{border-color:rgba(255,255,255,.5);background:rgba(255,255,255,.08);color:#fff}.hosted-automation-hero .hosted-automation-primary:hover{background:#e7ebff}.hosted-automation-hero .hosted-automation-secondary:hover{background:rgba(255,255,255,.18)}.hosted-automation-hero .hosted-automation-note{margin-bottom:0;font-size:11px;color:#c2caff}.automation-nav-panel{flex:0 0 auto;margin:10px 0 0;padding:14px;border:1px solid rgba(255,255,255,.2);border-radius:10px;background:rgba(255,255,255,.06)}.automation-nav-panel p{margin:0 0 12px;color:#c5cae2;font-size:12px;line-height:1.5}.hosted-automation-nav{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-shrink:0;margin:0;padding:10px 12px;border:1px solid #fff;border-radius:8px;background:#fff;color:#000070;font-size:14px;font-weight:700;text-decoration:none;box-shadow:0 4px 14px rgba(0,0,0,.18)}.hosted-automation-nav:hover{background:#e7ebff;border-color:#e7ebff}.hosted-automation-nav:focus-visible{outline:2px solid #fff;outline-offset:4px}@media(max-width:900px){.hosted-automation-hero{grid-template-columns:1fr;gap:22px;padding:24px}.hosted-automation-details{padding:20px 0 0;border-left:0;border-top:1px solid rgba(255,255,255,.24)}.hosted-automation-hero .hosted-automation-price{font-size:28px}.hosted-automation-price span{display:inline;margin-left:8px}.hosted-automation-actions .button{max-width:100%;white-space:normal;text-align:center}}
 
 .finish-step{display:flex;align-items:center;justify-content:space-between;gap:24px;margin-top:24px;padding:20px 22px}.finish-step h2,.finish-step-heading h2{margin:5px 0 7px;font:500 24px Georgia,serif}.finish-step p:not(.kicker),.finish-step-heading p:not(.kicker){margin:0;color:var(--muted);font-size:12px;line-height:1.55}.finish-step.blocked{border-color:#d8bd78}.finish-step.complete{border-color:#b9dac6}.operating-preparation{padding:18px 20px;margin-top:14px}.operating-preparation h3{margin:10px 0}.operating-preparation p{font-size:12px;line-height:1.55}.operating-preparation details{margin:12px 0;font-size:12px;line-height:1.55}.operating-preparation li{margin:8px 0}.preparation-check{padding:14px 0;border-top:1px solid var(--line)}.preparation-check h4{margin:7px 0}.preparation-check pre{overflow:auto;font-size:11px;white-space:pre-wrap}.operating-preview{padding:16px 20px;margin-top:14px;font-size:12px;line-height:1.5}.operating-preview summary{font-weight:700;cursor:pointer}.operating-preview-table{overflow:auto;max-height:440px;margin-top:12px}.operating-preview table{width:100%;border-collapse:collapse;text-align:left}.operating-preview th,.operating-preview td{padding:10px;vertical-align:top;border-bottom:1px solid var(--line);min-width:130px}.operating-preview td small{display:block;margin-top:5px;color:var(--muted);font-size:10px}.finish-step-heading{margin-top:28px;padding:20px 22px;background:var(--accent-soft);border:1px solid #cbd3ff;border-radius:11px}

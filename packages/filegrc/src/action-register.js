@@ -5,6 +5,7 @@ import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { commitAuthorEnvironment, runGitCommand } from "./git.js";
 import { resolveWorkspaceRoot } from "./paths.js";
+import { SESSION_DIRECTORY, buildSession, findSessionItem, isSessionPersonId, parseSessionFile, sessionApprovedText } from "./session.js";
 import { loadWorkspace } from "./workspace.js";
 
 // An action register is an optional folder of questions waiting on a person:
@@ -52,6 +53,7 @@ const MAX_OPTION_VALUE_LENGTH = 100;
 const REFRESH_MS = 30_000;
 const PUSH_ATTEMPTS = 3;
 const MAX_QUEUED_WRITES = 20;
+const MAX_SESSION_APPROVALS = 60;
 const PROTECTED_BRANCH_NAMES = new Set(["main", "master", "trunk", "develop"]);
 const PULL_REQUEST_URL = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/([1-9][0-9]{0,8})(?:\/[^?#]*)?(?:[?#].*)?$/;
 const COMMIT_SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
@@ -757,6 +759,22 @@ export function createActionRegister(input, options = {}) {
 
   async function decideNow({ actionId, outcome, note, option, viewer, answerRevision: seenAnswer, pullRequestVersions: seenVersions }) {
     if (!DECISION_OUTCOMES.includes(outcome)) throw requestError(400, "Choose a response: approve, done, progress, message or reject.");
+    if (!viewer?.personId || !viewer.email) throw requestError(403, "Sign in to decide on an action.");
+    const { remote, trackingRef } = await repository();
+    await fetchBranch(remote, trackingRef);
+    const register = await loadRegister(remote);
+    const current = applyPendingDecisions(register.actions, await readDecisions(trackingRef))
+      .find(({ id }) => id === String(actionId ?? ""));
+    if (!current) throw requestError(404, "That action was not found in the register.");
+    const prepared = await prepareDecision(current, { outcome, note, option, viewer, seenAnswer, seenVersions }, remote);
+    const commit = await appendFiles({ remote, trackingRef, files: [prepared], author: commitAuthor(viewer) });
+    return { decision: prepared.decision, path: prepared.path, commit, branch };
+  }
+
+  // One decision on one action, checked and ready to save: who may decide, the
+  // answer they read, and the pull request versions they saw. `readHeads` reads
+  // the current pull request heads; a session reads them once for all its items.
+  async function prepareDecision(current, { outcome, note, option, viewer, seenAnswer, seenVersions, ownerOnly = false, extra = {} }, remote, readHeads = (numbers) => pullRequestHeads(remote, numbers)) {
     const text = String(note ?? "").replace(/\r\n?/g, "\n").trim();
     if (outcome !== "approved" && !text) {
       throw requestError(400, {
@@ -767,15 +785,10 @@ export function createActionRegister(input, options = {}) {
       }[outcome]);
     }
     if (text.length > MAX_NOTE_LENGTH) throw requestError(400, `The note must be at most ${MAX_NOTE_LENGTH} characters.`);
-    if (!viewer?.personId || !viewer.email) throw requestError(403, "Sign in to decide on an action.");
-    const { remote, trackingRef } = await repository();
-    await fetchBranch(remote, trackingRef);
-    const register = await loadRegister(remote);
-    const current = applyPendingDecisions(register.actions, await readDecisions(trackingRef))
-      .find(({ id }) => id === String(actionId ?? ""));
-    if (!current) throw requestError(404, "That action was not found in the register.");
     if (!DECIDABLE.has(current.status)) throw requestError(409, `${current.id} is already ${current.status}; it no longer needs a decision.`);
     if (!canDecideAction(current, viewer)) throw requestError(403, "Only the action's owner or an admin can decide on it.");
+    // In a session nobody answers for the owner, not even an admin.
+    if (ownerOnly && current.ownerId !== viewer.personId) throw requestError(403, `Only the owner of ${current.id} can approve it in their session.`);
     // An action with options is approved by choosing one; the choice goes into the
     // note, which the register copies into history, and into `option`.
     const options = actionOptions(current);
@@ -794,27 +807,9 @@ export function createActionRegister(input, options = {}) {
     let pullRequests = [];
     if (outcome === "approved") {
       pullRequests = actionPullRequests(current, await pullRequestRepository(remote));
-      if (pullRequests.length) {
-        const seen = parseVersions(seenVersions);
-        let heads;
-        try {
-          heads = await pullRequestHeads(remote, pullRequests.map(({ number }) => number));
-        } catch {
-          throw requestError(503, "The pull request version could not be checked. Try again in a minute.");
-        }
-        for (const pr of pullRequests) {
-          const head = heads.get(pr.number);
-          if (!head) throw requestError(409, `Pull request #${pr.number} was not found, so its version cannot be approved.`);
-          if (seen.get(pr.number) !== head) {
-            throw requestError(409, "The pull request changed since you opened this page — reload and review again.");
-          }
-          pr.headSha = head;
-        }
-      }
+      if (pullRequests.length) pullRequests = await seenHeads(pullRequests, seenVersions, readHeads);
     }
-    const decidedAt = now();
-    const on = decidedAt.toISOString();
-    const id = `${on.replace(/[-:.]/g, "")}-${randomBytes(3).toString("hex")}`;
+    const { id, on } = newDecisionId();
     const decision = {
       id,
       actionId: current.id,
@@ -827,19 +822,189 @@ export function createActionRegister(input, options = {}) {
       ...(chosen ? { option: { value: chosen.value, label: chosen.label } } : {}),
       ...(pullRequests.length === 1 ? { pullRequest: pullRequests[0] } : {}),
       ...(pullRequests.length > 1 ? { pullRequests } : {}),
-      actionStatusBefore: current.status
+      actionStatusBefore: current.status,
+      ...extra
     };
-    const path = `${await prefix()}${ACTION_DECISIONS_DIRECTORY}/${current.id}/${id}.json`;
     const verb = { approved: "Approve", done: "Done", progress: "Progress on", feedback: "Message on", rejected: "Reject" }[outcome];
-    const commit = await appendFile({
-      remote,
-      trackingRef,
-      path,
+    return {
+      decision,
+      path: `${await prefix()}${ACTION_DECISIONS_DIRECTORY}/${current.id}/${id}.json`,
       content: `${JSON.stringify(decision, null, 2)}\n`,
-      message: `${verb} ${current.id}: ${current.title || current.id}`,
-      author: commitAuthor(viewer)
+      message: `${verb} ${current.id}: ${current.title || current.id}`
+    };
+  }
+
+  // Each pull request with the head it has now, once that head is the one the
+  // person saw. A head that moved, or cannot be read, refuses the approval.
+  async function seenHeads(pullRequests, seenVersions, readHeads) {
+    const seen = parseVersions(seenVersions);
+    let heads;
+    try {
+      heads = await readHeads(pullRequests.map(({ number }) => number));
+    } catch {
+      throw requestError(503, "The pull request version could not be checked. Try again in a minute.");
+    }
+    return pullRequests.map((pr) => {
+      const head = heads.get(pr.number);
+      if (!head) throw requestError(409, `Pull request #${pr.number} was not found, so its version cannot be approved.`);
+      if (seen.get(pr.number) !== head) {
+        throw requestError(409, "The pull request changed since you opened this page — reload and review again.");
+      }
+      return { ...pr, headSha: head };
     });
-    return { decision, path, commit, branch };
+  }
+
+  let lastDecisionAt = 0;
+  // Decision ids sort by time; two made in the same millisecond still differ.
+  function newDecisionId() {
+    const at = Math.max(now().getTime(), lastDecisionAt + 1);
+    lastDecisionAt = at;
+    const on = new Date(at).toISOString();
+    return { id: `${on.replace(/[-:.]/g, "")}-${randomBytes(3).toString("hex")}`, on };
+  }
+
+  // The session file for one person (session.js), from the register branch or
+  // the workspace. Null when there is none.
+  async function readSessionFile(remote, personId, problems) {
+    const source = registerBranch
+      ? await runGitCommand(root, ["cat-file", "blob", `${registerRef(remote)}:${await prefix()}${SESSION_DIRECTORY}/${personId}.json`], { operation: "read a session" }).catch(() => null)
+      : await readFile(join(root, SESSION_DIRECTORY, `${personId}.json`), "utf8").catch(() => null);
+    return source === null ? null : parseSessionFile(source, personId, problems);
+  }
+
+  async function sessionFor(personId, { register, decisions, remote, problems, readHeads, today }) {
+    const repositoryName = await pullRequestRepository(remote);
+    const file = await readSessionFile(remote, personId, problems);
+    const numbers = (file?.items ?? []).flatMap((item) => (item.pullRequest ? [item.pullRequest] : []));
+    let heads = new Map();
+    if (numbers.length) {
+      try {
+        heads = await readHeads(numbers);
+      } catch {
+        problems.push("The current versions of the pull requests could not be read. Reload before approving.");
+      }
+    }
+    return buildSession({
+      personId, actions: register, file, heads, decisions, today,
+      repositoryUrl: repositoryName ? `https://github.com/${repositoryName}` : null,
+      actionRevision: actionAnswerRevision, actionOptions
+    });
+  }
+
+  // Everything that waits on one person (session.js). Anyone signed in may read
+  // it; only that person can approve from it.
+  async function session({ personId, today = now().toISOString().slice(0, 10) } = {}) {
+    if (!isSessionPersonId(personId)) return { exists: false, problems: [], people: [] };
+    const current = await view();
+    if (!current.exists) return { exists: false, problems: current.problems ?? [], people: [] };
+    const { remote } = await repository();
+    const problems = [...current.problems];
+    const built = await sessionFor(personId, {
+      register: current.actions, decisions: current.decisions, remote, problems, today,
+      readHeads: (numbers) => shownPullRequestHeads(remote, numbers)
+    });
+    return { exists: true, session: built, problems, people: current.people };
+  }
+
+  // One click for several items: each selected item gets its own decision, the
+  // same record a single Approve writes, and all of them are saved together or
+  // not at all. An item that fails its checks (the pull request moved, the text
+  // changed, it was already approved) is refused by name and the rest are saved.
+  // `items` is [{ id, revision, versions }] as the page showed them.
+  async function approveSession(request) {
+    return exclusive(() => approveSessionNow(request), { limit: true });
+  }
+
+  async function approveSessionNow({ personId, viewer, items = [], confirmed = [], today = now().toISOString().slice(0, 10) }) {
+    if (!viewer?.personId || !viewer.email) throw requestError(403, "Sign in to approve.");
+    if (!isSessionPersonId(personId) || viewer.personId !== personId) {
+      throw requestError(403, "Only the person a session belongs to can approve its items. Nobody approves for them.");
+    }
+    const wanted = [...new Map(items.filter((item) => item && typeof item.id === "string").map((item) => [item.id, item])).values()];
+    if (!wanted.length) throw requestError(400, "Select at least one item to approve.");
+    if (wanted.length > MAX_SESSION_APPROVALS) throw requestError(400, `Approve at most ${MAX_SESSION_APPROVALS} items at a time.`);
+    const { remote, trackingRef } = await repository();
+    await fetchBranch(remote, trackingRef);
+    const register = await loadRegister(remote);
+    const decisions = await readDecisions(trackingRef);
+    const actions = resolveWaitingOn(applyPendingReviews(applyPendingDecisions(register.actions, decisions), register.pending).actions).actions;
+    // Every head is read from the remote now, once, never from what a page cached.
+    let liveHeads = null;
+    const readHeads = async (numbers) => {
+      liveHeads ??= new Map();
+      const missing = numbers.filter((number) => !liveHeads.has(number));
+      if (missing.length) {
+        const read = await pullRequestHeads(remote, missing);
+        for (const number of missing) liveHeads.set(number, read.get(number) ?? null);
+      }
+      return new Map(numbers.filter((number) => liveHeads.get(number)).map((number) => [number, liveHeads.get(number)]));
+    };
+    const repositoryName = await pullRequestRepository(remote);
+    const withHeads = await Promise.all(actions.map(async (action) => {
+      if (action.ownerId !== personId || !DECIDABLE.has(action.status)) return action;
+      const linked = actionPullRequests(action, repositoryName);
+      if (!linked.length) return action;
+      const heads = await readHeads(linked.map(({ number }) => number)).catch(() => new Map());
+      return { ...action, pullRequests: linked.map((pr) => ({ ...pr, headSha: heads.get(pr.number) ?? null })) };
+    }));
+    const problems = [];
+    const built = await sessionFor(personId, { register: withHeads, decisions, remote, problems, readHeads, today });
+    const confirmedIds = new Set(confirmed);
+    const prepared = [];
+    const results = [];
+    for (const request of wanted) {
+      try {
+        const item = findSessionItem(built, request.id);
+        if (!item) throw requestError(404, "It is no longer in your session. Reload the page.");
+        if (item.approved) throw requestError(409, "You already approved this version.");
+        if (!item.approvable) throw requestError(409, item.reason || "It cannot be approved from this page.");
+        if (item.sign && !confirmedIds.has(item.id)) throw requestError(400, "Tick the box to confirm you read the draft, then approve.");
+        const sessionStamp = { session: { personId, ...(built.month ? { month: built.month } : {}), ...(item.source === "session" ? { revision: item.revision } : {}) } };
+        if (item.source === "action") {
+          const current = withHeads.find(({ id }) => id === item.id);
+          prepared.push({ request, ...(await prepareDecision(current, {
+            outcome: "approved", viewer, seenAnswer: request.revision, seenVersions: request.versions, ownerOnly: true, extra: sessionStamp
+          }, remote, readHeads)) });
+          continue;
+        }
+        if (request.revision !== item.revision) throw requestError(409, "Its summary changed after you opened the page. Read it again before approving.");
+        const pullRequests = item.pullRequests.length
+          ? await seenHeads(item.pullRequests.map(({ number, url }) => ({ url, number })), request.versions, readHeads)
+          : [];
+        const { id, on } = newDecisionId();
+        const decision = {
+          id,
+          actionId: item.id,
+          outcome: "approved",
+          by: viewer.personId,
+          email: viewer.email,
+          on,
+          note: "",
+          approvedAnswer: sessionApprovedText(item),
+          ...(pullRequests.length ? { pullRequest: pullRequests[0] } : {}),
+          actionStatusBefore: null,
+          ...sessionStamp
+        };
+        prepared.push({
+          request,
+          decision,
+          path: `${await prefix()}${ACTION_DECISIONS_DIRECTORY}/${item.id}/${id}.json`,
+          content: `${JSON.stringify(decision, null, 2)}\n`,
+          message: `Approve ${item.id}: ${item.title}`
+        });
+      } catch (error) {
+        if (!error.status) throw error;
+        results.push({ id: request.id, ok: false, status: error.status, error: error.message });
+      }
+    }
+    let commit = null;
+    if (prepared.length) {
+      commit = await appendFiles({ remote, trackingRef, files: prepared, author: commitAuthor(viewer) });
+      for (const { request, decision, path } of prepared) results.push({ id: request.id, ok: true, decision, path });
+    }
+    const order = new Map(wanted.map((item, index) => [item.id, index]));
+    results.sort((a, b) => order.get(a.id) - order.get(b.id));
+    return { results, commit, branch };
   }
 
   // Anyone signed in may suggest a change to a record or a collection. The
@@ -936,27 +1101,36 @@ export function createActionRegister(input, options = {}) {
   // touching the checked-out branch, its index or its working tree. A rejected
   // push means someone else saved a decision first: fetch and try again.
   async function appendFile({ remote, trackingRef, path, content, message, author }) {
+    return appendFiles({ remote, trackingRef, files: [{ path, content, message }], author });
+  }
+
+  // The same for several files: one commit per file, in order, then one push of
+  // the last commit, so either every file is saved or none is.
+  async function appendFiles({ remote, trackingRef, files, author }) {
     const gitDirectory = await runGitCommand(root, ["rev-parse", "--absolute-git-dir"], { operation: "locate the repository" });
     for (let attempt = 1; ; attempt += 1) {
       const token = randomUUID();
       const blobFile = join(gitDirectory, `filegrc-decision-${token}`);
       const indexFile = join(gitDirectory, `filegrc-decision-index-${token}`);
       try {
-        const parent = await runGitCommand(root, ["rev-parse", "--verify", "--quiet", `${trackingRef}^{commit}`], {
+        let parent = await runGitCommand(root, ["rev-parse", "--verify", "--quiet", `${trackingRef}^{commit}`], {
           operation: "find saved action decisions"
         }).catch(() => "");
-        await writeFile(blobFile, content);
-        const blob = await runGitCommand(root, ["hash-object", "-w", "--", blobFile], { operation: "store the decision" });
         await runGitCommand(root, parent ? ["read-tree", parent] : ["read-tree", "--empty"], {
           operation: "prepare the decision commit", gitIndexFile: indexFile
         });
-        await runGitCommand(root, ["update-index", "--add", "--cacheinfo", `100644,${blob},${path}`], {
-          operation: "add the decision file", gitIndexFile: indexFile
-        });
-        const tree = await runGitCommand(root, ["write-tree"], { operation: "prepare the decision commit", gitIndexFile: indexFile });
-        const commit = await runGitCommand(root, ["commit-tree", tree, ...(parent ? ["-p", parent] : []), "-m", message], {
-          operation: "create the decision commit", gitEnv: commitAuthorEnvironment(author)
-        });
+        for (const { path, content, message } of files) {
+          await writeFile(blobFile, content);
+          const blob = await runGitCommand(root, ["hash-object", "-w", "--", blobFile], { operation: "store the decision" });
+          await runGitCommand(root, ["update-index", "--add", "--cacheinfo", `100644,${blob},${path}`], {
+            operation: "add the decision file", gitIndexFile: indexFile
+          });
+          const tree = await runGitCommand(root, ["write-tree"], { operation: "prepare the decision commit", gitIndexFile: indexFile });
+          parent = await runGitCommand(root, ["commit-tree", tree, ...(parent ? ["-p", parent] : []), "-m", message], {
+            operation: "create the decision commit", gitEnv: commitAuthorEnvironment(author)
+          });
+        }
+        const commit = parent;
         try {
           await runGitCommand(root, ["push", "--no-verify", "--", remote, `${commit}:refs/heads/${branch}`], {
             operation: "save the decision", timeoutMs: 30_000
@@ -974,7 +1148,7 @@ export function createActionRegister(input, options = {}) {
     }
   }
 
-  return { branch, registerBranch, view, exists, status, decide, suggest, saveRecord, savedRecords };
+  return { branch, registerBranch, view, exists, status, decide, suggest, saveRecord, savedRecords, session, approveSession };
 }
 
 // The Person's name when Git accepts it as an author name, else their email.

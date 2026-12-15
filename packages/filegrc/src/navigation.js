@@ -13,6 +13,7 @@ export const NAV_GROUPS = [
     icon: "check",
     links: [
       { server: "actionsHref", href: "#/actions", label: "Actions", route: "actions" },
+      { server: "actionsHref", href: "#/session", label: "My session", route: "session" },
       { server: "acknowledgementsHref", href: "#/acknowledgements", label: "My policies and training", route: "acknowledgements" }
     ]
   },

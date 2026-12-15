@@ -97,6 +97,7 @@ import { loadWorkspace } from "./workspace.js";
 import { buildCommitFromEnv, createSiteStatus } from "./site-status.js";
 import { AGENT_DONE_TODAY_LIMIT, hasAgentActivity, summarizeAgentActivity } from "./agent-activity.js";
 import { createControlPassRules } from "./control-pass-rules.js";
+import { renderSessionPage } from "./session-page.js";
 import { THEMED_APP_SCRIPT, THEMED_APP_STYLES } from "./theme.js";
 import { APP_SCRIPT, APP_STYLES, renderAcknowledgementsPage, renderActionsPage, renderAuditorLinksPage, renderHelpIndexPage, renderHelpMissingPage, renderHelpPage, renderIndex } from "./web.js";
 import { assertWorkspaceEngineVersion } from "./runtime-version.js";
@@ -113,6 +114,7 @@ const STATE_PENDING = Symbol("pending state calculation");
 const HOSTED_WORKSPACE_TOKEN_REUSE_MS = 1_000;
 const AUDITOR_LINKS_PATH = "/auditor-links";
 const ACTIONS_PATH = "/actions";
+const SESSION_PATH = "/session";
 const SUGGESTIONS_PATH = "/api/suggestions";
 const ACTION_SUMMARY_PATH = "/api/actions/summary";
 const SITE_STATUS_PATH = "/api/site-status";
@@ -202,7 +204,7 @@ export function createFilegrcServer(input = process.cwd(), options = {}) {
       // Deciding on one's own action (or any action, for an admin) is the third.
       // Suggesting a change to a record is the fourth, open to everyone signed in.
       // Picking a control's proposed minimum bar is the fifth, for its owner or an admin.
-      const actionPersonId = hostedAuth && (url.pathname === ACTIONS_PATH || url.pathname === SUGGESTIONS_PATH || url.pathname === ACTION_SUMMARY_PATH || url.pathname === CONTROL_PASS_RULES_PATH)
+      const actionPersonId = hostedAuth && (url.pathname === ACTIONS_PATH || url.pathname === SESSION_PATH || url.pathname === SUGGESTIONS_PATH || url.pathname === ACTION_SUMMARY_PATH || url.pathname === CONTROL_PASS_RULES_PATH)
         ? verifySession(sessionCookie(request), options.hostedAuth.sessionSecret)?.personId
         : null;
       if (hostedAuth && !((attestingPersonId || actionPersonId) && request.method === "POST") && !admin
@@ -300,9 +302,10 @@ export function createFilegrcServer(input = process.cwd(), options = {}) {
       // A browser opening /actions, /faq or (signed in) /acknowledgements directly lands on
       // the same page inside the app.
       if (request.method === "GET" && isPageNavigation(request) && !url.searchParams.has("fragment")
-        && (url.pathname === ACTIONS_PATH || (attestingPersonId && url.pathname === "/acknowledgements") || /^\/faq(?:\/[^/?#]*)?$/.test(url.pathname))) {
+        && (url.pathname === ACTIONS_PATH || url.pathname === SESSION_PATH || (attestingPersonId && url.pathname === "/acknowledgements") || /^\/faq(?:\/[^/?#]*)?$/.test(url.pathname))) {
         const query = new URLSearchParams(url.searchParams);
         const target = url.pathname === ACTIONS_PATH ? "#/actions"
+          : url.pathname === SESSION_PATH ? "#/session"
           : url.pathname === "/acknowledgements" ? "#/acknowledgements"
             : `#/help${url.pathname.slice(4)}`;
         response.writeHead(302, { location: `/${target}${query.size ? `?${query}` : ""}${url.hash}`, "cache-control": "no-store" });
@@ -311,6 +314,12 @@ export function createFilegrcServer(input = process.cwd(), options = {}) {
       if (url.pathname === ACTIONS_PATH && ["GET", "POST"].includes(request.method)) {
         const viewer = actionPersonId ? await actionViewer(cachedWorkspace, hostedAuth, request, actionPersonId) : null;
         return await actions(actionRegister, request, response, url, viewer, observationPeriodStart((await cachedWorkspace()).resources), options.now ?? Date.now);
+      }
+      // A person's session: everything that waits on them, and one click to approve
+      // what they select. Only that person, signed in, can approve from it.
+      if (url.pathname === SESSION_PATH && ["GET", "POST"].includes(request.method)) {
+        const viewer = actionPersonId ? await actionViewer(cachedWorkspace, hostedAuth, request, actionPersonId) : null;
+        return await sessionPage(actionRegister, request, response, url, viewer, options.now ?? Date.now);
       }
       if (attestingPersonId && ["GET", "POST"].includes(request.method)) {
         return await acknowledgements(input, request, response, url, attestingPersonId, requestOptions, actionRegister, cachedWorkspace);
@@ -1308,6 +1317,44 @@ async function actions(register, request, response, url, viewer, periodStart = n
   } catch (error) {
     const status = error.status ?? statusFor(error);
     return page(status, { filterParams, error: publicErrorMessage(error, status) });
+  }
+}
+
+// GET shows the session of `?person=` (the viewer's own by default). POST approves
+// the ticked items, or the one whose button was pressed (`only`), each as its own
+// decision, and shows the page again with what was saved and what was refused.
+async function sessionPage(register, request, response, url, viewer, clock = Date.now) {
+  let fragment = url.searchParams.has("fragment");
+  const today = new Date(clock()).toISOString().slice(0, 10);
+  const page = async (status, { personId, results = null, error = null }) => {
+    const view = personId ? await register.session({ personId, today }) : { exists: true, session: null, problems: [], people: [] };
+    return text(response, status, renderSessionPage({
+      viewer, personId, exists: view.exists, session: view.session ?? null, people: view.people ?? [], problems: view.problems ?? [], results, error, fragment, today
+    }), "text/html; charset=utf-8");
+  };
+  if (request.method === "GET") return page(200, { personId: url.searchParams.get("person") || viewer?.personId || null });
+  const form = new URLSearchParams(await readForm(request));
+  fragment ||= form.has("fragment");
+  const personId = form.get("person") || viewer?.personId || null;
+  if (!viewer) return page(403, { personId, error: "Sign in on the hosted site to approve." });
+  const confirmed = form.getAll("confirm");
+  const only = form.get("only");
+  const ids = only ? [only] : [...new Set([...form.getAll("item"), ...confirmed])];
+  try {
+    const result = await register.approveSession({
+      personId, viewer, confirmed, today,
+      items: ids.map((id) => ({ id, revision: form.get(`revision:${id}`) ?? "", versions: form.get(`versions:${id}`) ?? "" }))
+    });
+    for (const saved of result.results.filter(({ ok }) => ok)) {
+      console.log(`[filegrc audit] ${JSON.stringify({
+        event: "action-decision", via: "session", personId: viewer.personId, email: viewer.email, actionId: saved.decision.actionId,
+        outcome: saved.decision.outcome, decisionId: saved.decision.id, pullRequest: saved.decision.pullRequest ?? null, branch: result.branch, commit: result.commit
+      })}`);
+    }
+    return page(200, { personId, results: result.results });
+  } catch (error) {
+    const status = error.status ?? statusFor(error);
+    return page(status, { personId, error: publicErrorMessage(error, status) });
   }
 }
 
