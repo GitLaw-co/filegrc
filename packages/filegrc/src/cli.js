@@ -76,6 +76,7 @@ import {
   scaffoldReportingRouteSet
 } from "./reporting-route-sets.js";
 import { amendedResourceView, scaffoldNonmaterialAmendment, saveNonmaterialAmendment } from "./nonmaterial-amendments.js";
+import { listInterimChanges, planInterimChange, planInterimRatification, ratifyInterimChanges, recordInterimChange } from "./interim-change-commands.js";
 import { planProgramAmendment } from "./program-amendment.js";
 import { resolveProgram } from "./program.js";
 import { resourceReviewRevisions, retentionReviewResourceIds } from "./retention.js";
@@ -629,6 +630,37 @@ export async function runCli(argv = process.argv.slice(2)) {
     if (payload.record?.ruleId !== ruleId) throw new Error("The application must name the requested rule.");
     const result = flags.preview ? await saveRetentionApplication(root, payload, { preview: true })
       : await withWorkflowDelta(root, () => saveRetentionApplication(root, payload));
+    console.log(JSON.stringify(result, null, 2));
+    return result;
+  }
+  if (command === "interim-changes") {
+    const [action, ...targets] = positionals;
+    let result;
+    if (action === "record") {
+      if (!targets[0]) throw new Error("Pass the Policy, Document or Training ID.");
+      const options = { approvedByIds: flags["approved-by"], summary: flags.change, version: flags.version, approvedOn: flags.on };
+      if (!flags.preview && !flags.yes) throw new Error("Preview the interim change, then pass --yes to record it.");
+      result = flags.preview ? await planInterimChange(root, targets[0], options)
+        : await recordInterimChange(root, targets[0], { ...options, confirmed: true });
+    } else if (action === "ratify") {
+      const options = { ratifiedByIds: flags["ratified-by"], ratifiedOn: flags.on, resourceIds: targets };
+      if (!flags.preview && !flags.yes) throw new Error("Preview the ratification, then pass --yes to record it.");
+      result = flags.preview ? await planInterimRatification(root, options)
+        : await ratifyInterimChanges(root, { ...options, confirmed: true });
+    } else if (action) {
+      throw new Error("Use: filegrc interim-changes [record <id>|ratify [id...]].");
+    } else {
+      result = await listInterimChanges(root, { asOf: flags["as-of"] });
+      if (!flags.json) {
+        console.log(result.count
+          ? `${result.count} interim ${result.count === 1 ? "change waits" : "changes wait"} for ratification (${result.overdue} past ${result.limitDays} days).`
+          : "No interim change waits for ratification.");
+        for (const change of result.unratified) {
+          console.log(`${change.overdue ? "OVERDUE " : ""}${change.resourceId} ${change.version}: approved ${change.approvedOn} by ${change.approvedByIds.join(", ")}; ratify by ${change.ratifyBy}. ${change.summary}`);
+        }
+        return result;
+      }
+    }
     console.log(JSON.stringify(result, null, 2));
     return result;
   }
@@ -1549,6 +1581,9 @@ Usage:
   filegrc build [root] [--output .filegrc/site]
   filegrc validate [root] [--program PROGRAM_ID] [--audit AUDIT_ID] [--json]
   filegrc model [--json|--write-docs|--check-docs]
+  filegrc interim-changes [--as-of YYYY-MM-DD] [--json]
+  filegrc interim-changes record <policy|document|training id> --approved-by PERSON_ID --change "what changed" [--version text] [--preview|--yes]
+  filegrc interim-changes ratify [id...] --ratified-by PERSON_ID [--preview|--yes]
   filegrc migrate --to-model <${SUPPORTED_MODEL_VERSIONS.join("|")}> [--preview] [--decisions path] [--job-title text] [--starts-on YYYY-MM-DD] [--yes] [--json]
   filegrc describe <resource-type>
   filegrc types [--json]

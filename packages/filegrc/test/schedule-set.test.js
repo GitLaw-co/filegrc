@@ -106,7 +106,7 @@ test("selects the historically effective rule across multiple cutovers", () => {
   assert.equal(obligationRule(obligation, byId, { now: "2025-12-31T23:59:59Z" }), null);
 });
 
-test("schedule-set review is exact, open to any active Person, and available through the CLI", async (context) => {
+test("schedule-set review binds schedule substance, is open to any active Person, and is available through the CLI", async (context) => {
   const root = await mkdtemp(join(tmpdir(), "filegrc-schedule-review-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   await makeComprehensiveWorkspace(root, "12");
@@ -175,7 +175,9 @@ test("schedule-set review is exact, open to any active Person, and available thr
   assert.equal(assessCollectionReview(legacyReview, "obligation", { programId: program.id }).review.collectionRevision, legacyRevision);
   assert.equal(assessCollectionReview(legacyReview, "obligation", { programId: program.id }).complete, true, "An exact historical legacy approval remains valid after date-only changes");
   const changedContent = { ...approvalOnly, resources: approvalOnly.resources.map((record) => record.type === "policy" ? { ...record, version: "materially-changed" } : record) };
-  assert.equal(assessCollectionReview(changedContent, "obligation", { programId: program.id }).complete, false);
+  assert.notEqual(scheduleSetRevision(changedContent, program), originalRevision, "the exact reviewed hash still binds linked Policy facts");
+  assert.equal(assessCollectionReview(changedContent, "obligation", { programId: program.id }).complete, true,
+    "a changed linked Policy does not reopen the review: owner, cadence and coverage are unchanged");
   const schedule = loaded.entries.find(({ record }) => record.type === "obligation");
   await writeJson(join(root, "data", schedule.relativePath), { ...schedule.record, ownerIds: ["person-independent-approver-example"] });
   loaded = await loadWorkspace(root);

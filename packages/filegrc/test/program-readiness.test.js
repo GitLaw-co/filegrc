@@ -1408,7 +1408,8 @@ test("reaches Evidence Ready without an audit record and keeps candidate dates s
   assert.equal(inactiveReady.progress.total, approvalReady.progress.total);
   assert.equal(inactiveReady.progress.complete, approvalReady.progress.complete + 1);
   assert.ok(inactiveReady.progress.percent > approvalReady.progress.percent);
-  assert.equal(inactiveReady.stages.find(({ id }) => id === "controls").items.find(({ id }) => id === "policy-activation-policy-access").status, "blocked");
+  assert.equal(inactiveReady.stages.find(({ id }) => id === "controls").items.find(({ id }) => id === "policy-activation-policy-access").status, "action",
+    "activation does not wait for the Control collection review");
   assert.equal(inactiveReady.policyActivations[0].label, "Ready to activate");
   assert.equal(inactiveReady.policyActivations[0].canActivateWithDocumentedGaps, true);
   assert.equal((await assessWorkflow(root, { asOf: "2026-07-01" })).assessments.policyActivation.policies[0].state, "ready-to-activate");

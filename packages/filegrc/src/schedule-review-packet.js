@@ -1,5 +1,5 @@
 import { calculationMemo } from "./calculation-cache.js";
-import { collectionRevision, collectionRevisionMatches } from "./collection-revision.js";
+import { collectionRevision, collectionRevisionMatches, scheduleRowSubstanceUnchanged } from "./collection-revision.js";
 import { reviewHistoricalWorkspace, reviewHistoryContext } from "./historical-workspace.js";
 import { scheduleSetRecords, scheduleSetIssues } from "./schedule-set.js";
 import { resolveProgram } from "./program.js";
@@ -29,9 +29,10 @@ export function scheduleReviewPacket(loaded, program, review, reviewRevision, as
     const rows = scheduleSetRecords(loaded, program).map((record) => {
       const prior = priorById.get(record.id);
       const decision = trusted ? review.scheduleDecisions?.find(({ obligationId }) => obligationId === record.id) : null;
-      const unchanged = Boolean(prior && decision && revisionsMatch("collection",
+      const unchanged = Boolean(prior && decision && (revisionsMatch("collection",
         collectionRevision(loaded, "obligation", { programId: program.id, obligationIds: [record.id] }),
-        collectionRevision(before, "obligation", { programId: program.id, obligationIds: [record.id], historicalCommit: review.scopeRevision })));
+        collectionRevision(before, "obligation", { programId: program.id, obligationIds: [record.id], historicalCommit: review.scopeRevision }))
+        || scheduleRowSubstanceUnchanged(loaded, before, review, program.id, record.id, asOf)));
       return { obligationId: record.id, title: record.title, state: unchanged ? "unchanged" : prior ? "changed" : trusted ? "added" : "review-required",
         current: scheduleFacts(record, byId, loaded, asOf, unchanged),
         ...(prior && !unchanged ? { previous: scheduleFacts(prior, priorById, before, asOf) } : {}),

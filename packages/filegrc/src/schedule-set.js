@@ -8,6 +8,7 @@ import { modelSupports } from "../model/index.js";
 import { recordBelongsToProgram } from "./program.js";
 import { currentPartyPeople, queueOwnerPeople } from "./parties.js";
 import { obligationRule } from "./obligation-rule.js";
+import { SCHEDULE_SUBSTANCE_FIELDS, substanceValue } from "./review-substance.js";
 
 export function scheduleSetRecords(loaded, program) {
   return calculationMemo(loaded, "schedule-set-records", [program], () => {
@@ -16,8 +17,29 @@ export function scheduleSetRecords(loaded, program) {
   });
 }
 
+// The substance of a schedule set: each schedule's owner, cadence and what it
+// covers, its rules, and the people its owners resolve to. Linked Controls and
+// Policies, their status and text, approvals and completion links are left out.
+function scheduleSetSubstanceInputs(loaded, obligations) {
+  const index = resourceIndex(loaded.resources);
+  const ids = new Set(obligations.map(({ id }) => id));
+  for (const rule of index.related("obligation-rule", "obligationId", obligations.map(({ id }) => id))) ids.add(rule.id);
+  const pending = obligations.flatMap((record) => record.ownerIds || []);
+  for (let position = 0; position < pending.length; position += 1) {
+    const id = pending[position];
+    if (ids.has(id)) continue;
+    const record = index.byId.get(id);
+    if (!record || !["person", "team", "appointment"].includes(record.type)) continue;
+    ids.add(id);
+    pending.push(...(record.memberIds || []), ...(record.chairIds || []), ...(record.holderId ? [record.holderId] : []));
+  }
+  return loaded.resources.filter(({ id }) => ids.has(id))
+    .map((record) => ({ record, value: substanceValue(record, SCHEDULE_SUBSTANCE_FIELDS) || { id: record.id, type: record.type }, includeContent: false }));
+}
+
 export function scheduleSetInputs(loaded, program, options = {}) {
   const obligations = scheduleSetRecords(loaded, program).filter(({ id }) => !options.obligationIds || options.obligationIds.includes(id));
+  if (options.substance) return scheduleSetSubstanceInputs(loaded, obligations);
   const ids = new Set(obligations.flatMap((record) => [record.id, ...(record.ruleIds || []),
     ...(record.controlIds || []), ...(record.policyIds || []), ...(record.scopeResourceIds || []), record.templateResourceId]).filter(Boolean));
   for (const rule of resourceIndex(loaded.resources).related("obligation-rule", "obligationId", obligations.map(({ id }) => id))) {

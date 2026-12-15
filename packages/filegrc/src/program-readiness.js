@@ -22,6 +22,7 @@ import {
   obligationIsRunning
 } from "./program-lifecycle.js";
 import { currentPartyPeople, partiesIndependent, partyPeople } from "./parties.js";
+import { interimRatificationDays, unratifiedInterimChanges } from "./interim-changes.js";
 import { assessPolicyLibraryUpgrades } from "./policy-library.js";
 import { assessProgramAmendmentReadiness } from "./program-amendment.js";
 import { programComponents, resolveProgram, selectedRequirementIds } from "./program.js";
@@ -208,6 +209,23 @@ async function assessProgramReadinessUncached(input, options = {}) {
   } else {
     controlStage.items.push(...retentionItems, ...retentionReviewItems);
   }
+  // Interim changes are in force from management's approval. Waiting for
+  // ratification never blocks readiness; past the limit it becomes a warning.
+  const governedIds = policyStage.items.map(({ resourceId }) => resourceId).filter(Boolean);
+  const interimChanges = {
+    limitDays: interimRatificationDays(workspace),
+    unratified: unratifiedInterimChanges(records, { asOf, resourceIds: governedIds })
+  };
+  interimChanges.overdue = interimChanges.unratified.filter(({ overdue }) => overdue).length;
+  if (interimChanges.unratified.length) {
+    policyStage.items.push(item(
+      "interim-changes-ratification", "info", "Ratify interim changes",
+      `${interimChanges.unratified.length} interim ${interimChanges.unratified.length === 1 ? "change" : "changes"} approved by management ${interimChanges.unratified.length === 1 ? "waits" : "wait"} for independent ratification. ${interimChanges.overdue ? `${interimChanges.overdue} ${interimChanges.overdue === 1 ? "has" : "have"} waited longer than ${interimChanges.limitDays} days.` : `Ratify within ${interimChanges.limitDays} days of approval.`} The changes are in force; ratify them together at the next oversight review.`,
+      { type: "policy" },
+      { progressUnit: false, ...(interimChanges.overdue ? { warning: true } : {}), interimChanges: interimChanges.unratified,
+        commands: ["npx filegrc interim-changes --json", "npx filegrc interim-changes ratify --ratified-by PERSON_ID --preview"] }
+    ));
+  }
   let preparation = null;
   if (modelSupports(loaded.model, "operating-preparation")) {
     preparation = await assessOperatingPreparation(loaded, program, scope.controls, asOf);
@@ -259,15 +277,10 @@ async function assessProgramReadinessUncached(input, options = {}) {
     controlStage.items.push(collectionReviewReadinessItem(controlOversight));
   }
   const oversightCurrent = (oversightEligible || existingOperatingReview) && controlOversight.complete === true;
-  controlStage.items.push(...governedContent.items.map((item) => oversightCurrent || item.status === "complete"
-    ? item
-    : { ...item, status: "blocked", message: `Complete the Control collection review before activation. ${item.message}` }));
-  controlStage.items.push(...policyActivations.map((assessment) => {
-    const item = policyActivationItem(assessment);
-    return oversightCurrent || item.status === "complete"
-      ? item
-      : { ...item, status: "blocked", message: `Complete the Control collection review before activation. ${item.message}` };
-  }));
+  // Content activation is about the content: approved, bound and scheduled.
+  // It does not wait for the Control collection review.
+  controlStage.items.push(...governedContent.items);
+  controlStage.items.push(...policyActivations.map((assessment) => policyActivationItem(assessment)));
   if (modelSupports(loaded.model, "schedule-set-review")) {
     const content = [...requiredPolicies(scope, byId), ...requiredGovernedDocuments(scope, records, byId, loaded.model)]
       .filter(({ status }) => ["approved", "active"].includes(status))
@@ -435,6 +448,7 @@ async function assessProgramReadinessUncached(input, options = {}) {
     controlReviewReady: oversightEligible || Boolean(existingOperatingReview),
     ...(preparation ? { preparationReady: preparation.baseline.every(({ blocking }) => !blocking) && preparation.ownership.ready, preparationPhase: preparation.active ? "current-remediation" : "pre-activation" } : {}),
     controlReviewPrerequisiteIds,
+    interimChanges,
     documentActivations: governedContent.documentActivations,
     trainingActivations: governedContent.trainingActivations,
     policyLibraryProposals: [
